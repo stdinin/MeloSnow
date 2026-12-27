@@ -1,0 +1,44 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -137,21 +137,12 @@
+         val artist = track.artistText
+         // An ID suffices on the original platform. Never match across platforms without metadata.
+         val origin = lxSourceCode(track.id.source) ?: return null
+-        val supported = supportedLxSourceCodes()
+-        if (supported.isEmpty()) return null
+-        // The track's own platform is always first; all remaining LX platforms
+-        // are attempted with a strict cross-source lookup so every call gets a
+-        // real platform ID instead of a NetEase numeric id reused as `songmid`.
+-        val orderedSources = buildList {
+-            add(origin)
+-            if (title.isNotBlank() && artist.isNotBlank()) addAll(LX_ALL_SOURCES.filter { it != origin })
+-        }.filter { it in supported }
+-        Log.d(
+-            TAG,
+-            "LX resolve start provider=${track.id.source.storageValue} id=${track.id.value.take(8)} " +
+-                "quality=${quality.toLxQuality()} sources=${orderedSources.joinToString(",")} " +
+-                "title=${title.take(40)} artist=${artist.take(40)}",
+-        )
++        // Do not initialize unrelated scripts or search other platforms on an original-ID hit.
++        resolveSourceCandidates(track, quality, listOf(origin))?.let { return it }
++        if (title.isBlank() || artist.isBlank()) return null
++        val orderedSources = supportedLxSourceCodes().let { supported ->
++            LX_ALL_SOURCES.filter { it != origin && it in supported }
++        }
+         for (code in orderedSources) {
+             val candidate = trackForLxSource(track, code) ?: continue
+             resolveSourceCandidates(candidate, quality, listOf(code))?.let { return it }
+@@ -228,11 +219,9 @@
+                 sourceCodes.asSequence()
+                     .filter { runtime.supportsSource(it) && runtime.supportsAction(it, "musicUrl") }
+                     .flatMap { source ->
+-                        lxQualityFallbacks(lxQuality).asSequence().map { requestedQuality ->
+-                            source to runtime.qualityFor(source, requestedQuality)
+-                        }
++                        lxNegotiatedQualities(lxQuality) { runtime.qualityFor(source, it) }
++                            .map { source to it }
+                     }
+-                    .distinct()
+                     .mapNotNull { (source, sourceQuality) ->
+                         Log.d(TAG, "LX candidate script=${record.id} source=$source requested=$lxQuality actual=$sourceQuality")
+                         val candidateSong = buildLxMusicInfo(track, source, sourceQuality)

@@ -68,3 +68,9 @@ internal inline fun <T> lxAttempt(block: () -> T): Result<T> {
         Result.failure(e)
     }
 }
+
+/** Older runtimes can return the first declared quality even if it exceeds the request. */
+internal fun lxNegotiatedQualities(requested: String, negotiate: (String) -> String): Sequence<String> {
+    val allowed = lxQualityFallbacks(requested)
+    return allowed.asSequence().map(negotiate).filter { it in allowed }.distinct()
+}

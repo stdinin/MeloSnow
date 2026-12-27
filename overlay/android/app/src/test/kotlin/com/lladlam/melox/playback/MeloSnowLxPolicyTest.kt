@@ -70,4 +70,17 @@ class MeloSnowLxPolicyTest {
             Thread.interrupted()
         }
     }
+
+    @Test fun onlyNegotiateUntilSuccessAndNeverUpgrade() {
+        val visited = mutableListOf<String>()
+        val qualities = lxNegotiatedQualities("flac") {
+            visited += it
+            if (it == "flac") "hires" else it
+        }
+        assertTrue(visited.isEmpty())
+        assertEquals("320k", qualities.first())
+        assertEquals(listOf("flac", "320k"), visited)
+        assertEquals(listOf("128k"), lxNegotiatedQualities("master") { "128k" }.toList())
+        assertTrue(lxNegotiatedQualities("128k") { "flac" }.none())
+    }
 }
