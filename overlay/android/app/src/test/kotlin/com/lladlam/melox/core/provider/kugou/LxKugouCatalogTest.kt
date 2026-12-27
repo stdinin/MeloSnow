@@ -61,4 +61,20 @@ class LxKugouCatalogTest {
         assertTrue(result.rankings.isEmpty())
         assertTrue(result.newSongs.isEmpty())
     }
+    @Test fun specialTagsDoNotShadowExistingSections() = kotlinx.coroutines.runBlocking {
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            val body = if (url.queryParameter("is_smarty") == "1") {
+                """{"status":1,"data":{"tagids":{"a":{"data":[{"id":9,"name":"摇滚"},{"id":8,"name":"摇滚"},{"id":6,"name":"排行榜"}]}}}}"""
+            } else {
+                assertEquals("9", url.queryParameter("c"))
+                """{"status":1,"special_db":[{"specialid":26,"specialname":"B"}]}"""
+            }
+            okhttp3.Response.Builder().request(chain.request()).code(200).message("OK")
+                .protocol(okhttp3.Protocol.HTTP_1_1).body(body.toResponseBody()).build()
+        }.build()
+        val catalog = LxKugouCatalog(http) { null }
+        assertEquals(mapOf("摇滚" to 9L), catalog.categories())
+        assertEquals(26L, kgPublicId(catalog.specials(9).single()))
+    }
 }

@@ -27,6 +27,31 @@ internal class LxKugouCatalog(client: OkHttpClient, private val parse: (JSONObje
         }
     }
 
+    private val specialEndpoint = "https://www2.kugou.kugou.com/yueku/v9/special/getSpecial"
+
+    suspend fun categories(): Map<String, Long> {
+        val tags = read("$specialEndpoint?is_smarty=1".toHttpUrl()).getJSONObject("tagids")
+        val entries = linkedMapOf<String, Long>()
+        for (group in tags.keys()) {
+            val rows = tags.optJSONObject(group)?.optJSONArray("data") ?: continue
+            for (index in 0 until rows.length()) {
+                val item = rows.optJSONObject(index) ?: continue
+                val name = item.optString("name").trim()
+                val id = item.optLong("id")
+                if (id > 0 && name.isNotBlank() && name !in entries && name != "推荐歌单" && name != "排行榜")
+                    entries[name] = id
+            }
+        }
+        return entries
+    }
+
+    suspend fun specials(id: Long? = null): List<MusicPlaylistSummary> {
+        require(id == null || id > 0)
+        val url = "$specialEndpoint?is_ajax=1&cdn=cdn&t=5&p=1".toHttpUrl().newBuilder()
+            .addQueryParameter("c", id?.toString().orEmpty()).build()
+        return kgSpecials(read(url, nested = false).getJSONArray("special_db"))
+    }
+
     suspend fun home(lists: Int, songs: Int, ranks: Int) = kotlinx.coroutines.coroutineScope {
         suspend fun <T> section(limit: Int, load: suspend (Int) -> List<T>): Result<List<T>>? {
             if (limit <= 0) return null
@@ -38,10 +63,7 @@ internal class LxKugouCatalog(client: OkHttpClient, private val parse: (JSONObje
                 Result.failure(failure)
             }
         }
-        val recommended = async { section(lists) {
-            val url = "https://www2.kugou.kugou.com/yueku/v9/special/getSpecial?is_ajax=1&cdn=cdn&t=5&c=&p=1"
-            kgSpecials(read(url.toHttpUrl(), nested = false).getJSONArray("special_db"))
-        } }
+        val recommended = async { section(lists) { specials() } }
         val latest = async { section(songs) {
             // LX kg 华语新歌榜
             tracks("rank", MusicResourceId(MusicSource.Kugou, "31308"), 1, it).items

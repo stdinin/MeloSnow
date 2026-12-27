@@ -1,0 +1,20 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
+@@ -50,6 +50,7 @@
+     UserLibraryCapability,
+     AccountProfileCapability,
+     PlaylistCapability,
++    com.lladlam.melox.core.music.provider.PlaylistCategoryReader,
+     PlaylistWriteCapability,
+     com.lladlam.melox.core.music.provider.RankingCatalogCapability,
+     AlbumCapability,
+@@ -140,6 +141,9 @@
+         quality: AudioQualityTier,
+     ): PlaybackResolution = api.resolvePlayback(track, quality)
+ 
++    override suspend fun categories() = lxCatalog.categories()
++    override suspend fun categoryPlaylists(id: Long) = lxCatalog.specials(id)
++
+     override suspend fun homeFeed(
+         playlistLimit: Int,
+         newSongLimit: Int,
