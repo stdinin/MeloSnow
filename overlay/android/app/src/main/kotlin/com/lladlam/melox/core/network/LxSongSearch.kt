@@ -51,7 +51,7 @@ internal fun lxSearchRequest(platform: String, query: String, page: Int, limit: 
             "&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&strategy=2012")
             .toHttpUrl().newBuilder().addQueryParameter("all", query)
             .addQueryParameter("pn", (page-1).toString()).addQueryParameter("rn", limit.toString()).build())
-        "kg" -> builder.url("https://songsearch.kugou.com/song_search_v2?userid=0&clientver=&platform=WebFilter&filter=2&iscorrection=1&area_code=1"
+        "kg" -> builder.url("https://songsearch.kugou.com/song_search_v2?userid=0&clientver=&platform=WebFilter&filter=2&iscorrection=1&area_code=1&privilege_filter=0"
             .toHttpUrl().newBuilder().addQueryParameter("keyword", query)
             .addQueryParameter("page", page.toString()).addQueryParameter("pagesize", limit.toString()).build())
         "tx" -> {
@@ -97,7 +97,8 @@ internal fun lxSearchRows(platform: String, root: JSONObject): Triple<List<JSONO
         for (i in 0 until list.length()) {
             val row = list.optJSONObject(i) ?: continue
             add(if (platform == "kg") lxKugouRow(row) else row)
-            val group = row.optJSONArray(if (platform == "kg") "Grp" else "grp") ?: continue
+            val group = (if (platform == "kg") row.optJSONArray("Grp") ?: row.optJSONArray("grp")
+                else row.optJSONArray("grp")) ?: continue
             for (j in 0 until group.length()) group.optJSONObject(j)?.let { add(if (platform == "kg") lxKugouRow(it) else it) }
         }
     }
@@ -106,7 +107,12 @@ internal fun lxSearchRows(platform: String, root: JSONObject): Triple<List<JSONO
 }
 
 // LX kg musicSearch.filterData uses the original title plus edition and ordered singer credits.
-private fun lxKugouRow(row: JSONObject): JSONObject {
+private fun lxKugouRow(raw: JSONObject): JSONObject {
+    // A grouped version is a sibling result, not a fallback field source.
+    val row = JSONObject()
+    raw.keys().forEach { key ->
+        if (!key.equals("grp", ignoreCase = true)) row.put(key, raw.opt(key))
+    }
     fun clean(value: Any?) = (value as? String)?.replace(Regex("(?i)</?em>"), "")?.trim().orEmpty()
     val title = clean(row.opt("OriSongName")).ifBlank { clean(row.opt("SongName")) }
     val suffix = clean(row.opt("Suffix"))
