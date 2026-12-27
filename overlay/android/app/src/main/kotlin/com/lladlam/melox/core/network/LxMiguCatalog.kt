@@ -147,6 +147,6 @@ internal object LxMiguCatalog {
         }
         val total = data.optLong("totalCount", -1L).takeIf { it >= 0L }
         return MusicPage(rows, page, size, total, rows.isNotEmpty() &&
-            (total?.let { page.toLong() * size < it } ?: (groups.length() >= size)))
+            (total?.let { page.toLong() * size < it } ?: (groups.length() >= size || rows.size >= size)))
     }
 }
