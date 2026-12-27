@@ -136,4 +136,10 @@ class LxQqCatalogTest {
         assertEquals(TX_PUBLIC + "900", rows.items.single().id.value)
         assertFalse(rows.hasMore)
     }
+    @Test fun recordingCodeSurvivesLocalStorageOnlyWhenValid() {
+        val song = requireNotNull(parser.parseTrack(JSONObject("""{"mid":"a","ISRC":"us-abc-22-12345"}""")))
+        assertEquals("USABC2212345", song.isrc)
+        assertEquals(song.isrc, MeloXTrackJson.decode(MeloXTrackJson.encode(song))?.isrc)
+        assertNull(parser.parseTrack(JSONObject("""{"mid":"b","isrc":"invalid"}"""))?.isrc)
+    }
 }

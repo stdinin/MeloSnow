@@ -92,6 +92,7 @@ internal fun kwTracks(body: JSONObject, album: MusicAlbumSummary? = null): List<
         val row = rows.optJSONObject(i) ?: continue
         val id = row.optString("id").removePrefix("MUSIC_").toLongOrNull()?.takeIf { it > 0L } ?: continue
         add(JSONObject().put("MUSICRID", "MUSIC_$id").put("SONGNAME", row.optString("name"))
+            .put("isrc", com.lladlam.melox.core.music.model.lxRecordingCode(row))
             .put("ARTIST", row.optString("artist")).put("DURATION", row.optString("duration"))
             .put("ALBUM", album?.title ?: row.optString("album"))
             .put("ALBUMID", album?.id?.value ?: row.optString("albumid"))

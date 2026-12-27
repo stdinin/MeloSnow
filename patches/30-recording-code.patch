@@ -1,0 +1,79 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicCatalogClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicCatalogClient.kt
+@@ -394,6 +394,7 @@
+             artworkUrl = artwork,
+             durationMs = firstLong(item, "interval", "duration").takeIf { it > 0 }?.times(1_000L),
+             availability = if (assumePlayable) TrackAvailability.Playable else TrackAvailability.Unknown,
++            isrc = com.lladlam.melox.core.music.model.lxRecordingCode(item),
+             providerMetadata = ProviderTrackMetadata.QQMusic(
+                 songMid = songMid,
+                 mediaMid = mediaMid,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicApiClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicApiClient.kt
+@@ -541,6 +541,7 @@
+             artworkUrl = artwork,
+             durationMs = durationSeconds?.times(1_000L),
+             availability = TrackAvailability.Playable,
++            isrc = com.lladlam.melox.core.music.model.lxRecordingCode(item),
+             providerMetadata = ProviderTrackMetadata.QQMusic(
+                 songMid = songMid,
+                 mediaMid = mediaMid,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouApiClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouApiClient.kt
+@@ -367,6 +367,7 @@
+             artworkUrl = artwork,
+             durationMs = durationSeconds?.times(1_000L),
+             availability = TrackAvailability.Playable,
++            isrc = com.lladlam.melox.core.music.model.lxRecordingCode(item),
+             providerMetadata = ProviderTrackMetadata.Kugou(
+                 hash = hash,
+                 albumAudioId = albumAudioId,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoApiClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoApiClient.kt
+@@ -181,6 +181,7 @@
+             artworkUrl = artwork,
+             durationMs = durationSeconds?.times(1_000L),
+             availability = TrackAvailability.Playable,
++            isrc = com.lladlam.melox.core.music.model.lxRecordingCode(item),
+             providerMetadata = ProviderTrackMetadata.Kuwo(mid = mid),
+             bestQuality = quality?.tier,
+             bestBitrate = quality?.bitrate,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -6,6 +6,7 @@
+ import com.lladlam.melox.core.music.model.MusicSource
+ import com.lladlam.melox.core.music.model.MusicTrack
+ import com.lladlam.melox.core.music.model.TrackAvailability
++import com.lladlam.melox.core.music.model.lxRecordingCode
+ import com.lladlam.melox.core.provider.lxuser.LxUserRuntime
+ import com.lladlam.melox.core.provider.lxuser.LxUserScript
+ import com.lladlam.melox.core.provider.lxuser.LxUserSourceStore
+@@ -335,25 +336,22 @@
+     return LxTitleIdentity(base, version, label)
+ }
+ 
+-private fun recordingCode(value: String?): String? = value?.trim()?.uppercase(Locale.ROOT)
+-    ?.replace("-", "")?.takeIf { it.matches(Regex("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")) }
+-
+ /** Rank only eligible versions. Never reuse a different provider's identifier. */
+ internal fun lxRecordingMatch(source: MusicSource, target: MusicTrack, rows: List<MusicTrack>): MusicTrack? {
+-    val code = recordingCode(target.isrc)
++    val code = lxRecordingCode(target.isrc)
+     val artist = normalizeLxText(target.artists.firstOrNull()?.name.orEmpty())
+     val album = normalizeLxText(target.album?.name.orEmpty())
+     val duration = target.durationMs?.takeIf { it > 0 }
+     return rows.asSequence().filter { row ->
+         if (row.id.sourceId.builtIn != source ||
+             row.availability != TrackAvailability.Playable && row.availability != TrackAvailability.Unknown) return@filter false
+-        val other = recordingCode(row.isrc)
++        val other = lxRecordingCode(row.isrc)
+         if (code != null && other != null && code != other) return@filter false
+         val sameCredit = artist.isNotBlank() && artist != "未知歌手" &&
+             row.artists.any { normalizeLxText(it.name) == artist }
+         if (!sameCredit && (code == null || code != other)) return@filter false
+         isSafeLxPlaybackMatch(target.title, target.artistText, duration, row)
+-    }.minWithOrNull(compareByDescending<MusicTrack> { code != null && recordingCode(it.isrc) == code }
++    }.minWithOrNull(compareByDescending<MusicTrack> { code != null && lxRecordingCode(it.isrc) == code }
+         .thenByDescending { album.isNotBlank() && normalizeLxText(it.album?.name.orEmpty()) == album }
+         .thenBy { row ->
+             val length = row.durationMs?.takeIf { it > 0 }
