@@ -24,6 +24,13 @@ internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObjec
         }
     }
 
+    suspend fun search(kind: String, query: String, page: Int, size: Int): JSONObject {
+        require(kind in setOf("playlist", "album", "artist"))
+        if (query.isBlank()) return JSONObject().put("TOTAL", 0).put("abslist", org.json.JSONArray())
+        return read(kwWindow("https://search.kuwo.cn/r.s?rformat=json&encoding=utf8&ver=mbox&plat=pc", page, size)
+            .addQueryParameter("all", query.trim()).addQueryParameter("ft", kind).build())
+    }
+
     suspend fun playlists(page: Int, size: Int): MusicPage<MusicPlaylistSummary> {
         require(page > 0 && size in 1..200)
         val url = "https://wapi.kuwo.cn/api/pc/classify/playlist/getRcmPlayList".toHttpUrl().newBuilder()
@@ -106,4 +113,27 @@ internal fun kwPlaylistPage(rows: org.json.JSONArray, page: Int, size: Int, coun
     }
     return MusicPage(items, page, size, total, rows.length() > 0 &&
         (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)))
+}
+
+internal fun <T : Any> kwResults(data: JSONObject, page: Int, size: Int, parse: (JSONObject) -> T?): MusicPage<T> {
+    val rows = data.getJSONArray("abslist")
+    val items = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.let(parse) }
+    val total = data.optLong("TOTAL", -1L).takeIf { it >= 0L }
+    return MusicPage(items, page, size, total, rows.length() > 0 &&
+        (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)))
+}
+
+internal fun kwAlbumRow(row: JSONObject): MusicAlbumSummary? {
+    val id = row.optLong("albumid", row.optLong("ALBUMID", row.optLong("id"))).takeIf { it > 0 } ?: return null
+    val title = row.optString("name").ifBlank { row.optString("album").ifBlank { row.optString("ALBUM") } }
+    if (title.isBlank()) return null
+    return MusicAlbumSummary(MusicResourceId(MusicSource.Kuwo, id.toString()), title,
+        artworkUrl = row.optString("pic").takeIf { it.startsWith("https://") },
+        trackCount = row.optLong("songnum", -1L).takeIf { it >= 0 })
+}
+
+internal fun kwArtistRow(row: JSONObject): MusicArtistSummary? {
+    val id = row.optLong("artistid", row.optLong("ARTISTID", row.optLong("id"))).takeIf { it > 0 } ?: return null
+    val name = row.optString("name").ifBlank { row.optString("ARTIST") }.takeIf { it.isNotBlank() } ?: return null
+    return MusicArtistSummary(MusicResourceId(MusicSource.Kuwo, id.toString()), name)
 }

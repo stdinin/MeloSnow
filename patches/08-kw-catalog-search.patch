@@ -1,0 +1,28 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
+@@ -42,6 +42,7 @@
+     httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+ ) : MusicProvider,
+     SearchCapability,
++    com.lladlam.melox.core.music.provider.CatalogSearchCapability,
+     PlaybackCapability,
+     LyricsCapability,
+     UserLibraryCapability,
+@@ -76,6 +77,17 @@
+     override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> =
+         lxSearch.search(query, page, pageSize, api::parseSearchTrack)
+ 
++    override suspend fun searchPlaylists(query: String, page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> {
++        val data = lxCatalog.search("playlist", query, page, pageSize)
++        return kwPlaylistPage(data.getJSONArray("abslist"), page, pageSize, data.optLong("TOTAL", -1L))
++    }
++
++    override suspend fun searchAlbums(query: String, page: Int, pageSize: Int) =
++        kwResults(lxCatalog.search("album", query, page, pageSize), page, pageSize, ::kwAlbumRow)
++
++    override suspend fun searchArtists(query: String, page: Int, pageSize: Int) =
++        kwResults(lxCatalog.search("artist", query, page, pageSize), page, pageSize, ::kwArtistRow)
++
+     private fun legacyTrack(track: MusicTrack): MusicTrack {
+         fun legacyId(id: MusicResourceId): MusicResourceId {
+             require(id.sourceId == legacySearch.source && legacySearch.accepts(id.value))

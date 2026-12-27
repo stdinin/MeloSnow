@@ -25,4 +25,14 @@ class LxKuwoCatalogTest {
         val tracks = kwTracks(JSONObject("""{"musiclist":[{"id":1},{"id":1}]}"""))
         assertEquals(2, tracks.size)
     }
+    @Test fun mapsKwSearchResultsAndPagination() {
+        val data = JSONObject("""{"TOTAL":"3","abslist":[{"albumid":5,"name":"album","songnum":12}]}""")
+        val result = kwResults(data, 2, 1, ::kwAlbumRow)
+        assertTrue(result.hasMore)
+        assertEquals("5", result.items.single().id.value)
+        assertEquals(12L, result.items.single().trackCount)
+        assertNull(kwArtistRow(data.getJSONArray("abslist").getJSONObject(0)))
+        val row = JSONObject("""{"playlistid":"77","nickname":"author","name":"list"}""")
+        assertEquals("author", kwPlaylistPage(org.json.JSONArray().put(row), 1, 10, 1L).items.single().creatorName)
+    }
 }
