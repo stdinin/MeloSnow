@@ -1,0 +1,67 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
+@@ -680,6 +680,35 @@
+             }
+         }
+     }
++    var pendingRemoval by remember(source) { mutableStateOf<Pair<MusicPlaylistSummary, Int>?>(null) }
++    pendingRemoval?.let { (row, revision) ->
++        com.lladlam.melox.ui.glass.MeloXAlertDialog(
++            visible = true,
++            onDismiss = { pendingRemoval = null },
++            title = "移除本机副本？",
++        ) { close ->
++            Text("只会移除本机的《${row.title}》，原平台歌单和已下载的音乐都会保留。")
++            Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
++                MeloXGlassButton(onClick = { close { pendingRemoval = null } }, modifier = Modifier.weight(1f),
++                    style = MeloXGlassButtonStyle.Plain) { Text(stringResource(R.string.action_cancel)) }
++                MeloXGlassButton(onClick = {
++                    close {
++                        pendingRemoval = null
++                        scope.launch {
++                            try {
++                                withContext(Dispatchers.IO) { ImportedPlaylists.remove(appContext, row, revision) }
++                                if (selectedPlaylist?.providerPlaylist?.id == row.id) selectedPlaylist = null
++                            } catch (cancelled: CancellationException) {
++                                throw cancelled
++                            } catch (failure: Exception) {
++                                Toast.makeText(appContext, failure.message ?: "移除失败", Toast.LENGTH_SHORT).show()
++                            }
++                        }
++                    }
++                }, modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.BorderedProminent) { Text("移除") }
++            }
++        }
++    }
+     val unifiedFavoritesRevision = MeloXUnifiedFavorites.revision
+     LaunchedEffect(unifiedFavoritesRevision, source) {
+         val base = snapshot ?: if (source == MusicSource.Netease && !session.isLoggedIn) {
+@@ -1025,8 +1054,18 @@
+                                                 showLocalRecommendations = false
+                                                 selectedPlaylist = it
+                                             },
+-                                            canRemovePlaylist = { nativeRemoval(it) != null },
++                                            canRemovePlaylist = {
++                                                if (it.isMeloXLocal) source == MusicSource.Local && ImportedPlaylists.owns(it.providerPlaylist)
++                                                else nativeRemoval(it) != null
++                                            },
+                                             onRemovePlaylist = remove@ { target ->
++                                                if (target.isMeloXLocal) {
++                                                    val row = target.providerPlaylist ?: return@remove
++                                                    if (source == MusicSource.Local && ImportedPlaylists.owns(row)) {
++                                                        pendingRemoval = row to ImportedPlaylists.revision
++                                                    }
++                                                    return@remove
++                                                }
+                                                 val action = nativeRemoval(target) ?: return@remove
+                                                 fun current() = removalLifetime.get() && session.profile?.userId == action.accountId &&
+                                                     session.cookie == renderedCookie && snapshot?.playlists?.any { it === target } == true && nativeRemoval(target) != null
+@@ -2465,7 +2504,7 @@
+                 endActions = if (removable) {
+                     listOf(
+                         MeloXSwipeAction(
+-                            label = "删除歌单",
++                            label = if (playlist.isMeloXLocal) "移除副本" else "删除歌单",
+                             symbol = MeloXSymbol.Trash,
+                             color = Color(0xFFFF3B30),
+                             onInvoke = { onRemovePlaylist(playlist) },

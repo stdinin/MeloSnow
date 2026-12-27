@@ -55,6 +55,16 @@ internal object ImportedPlaylists {
         }
 
     @Synchronized
+    fun remove(app: Context, row: MusicPlaylistSummary, expectedRevision: Int) {
+        require(owns(row))
+        check(revision == expectedRevision) { "歌单已更新，请重新选择" }
+        val target = file(app, row.id.value)
+        target.delete()
+        check(!target.baseFile.exists()) { "未能移除本机副本" }
+        revisionState.intValue++
+    }
+
+    @Synchronized
     fun tracks(app: Context, row: MusicPlaylistSummary): List<MusicTrack> {
         require(owns(row))
         return file(app, row.id.value).openRead().bufferedReader().use { reader ->

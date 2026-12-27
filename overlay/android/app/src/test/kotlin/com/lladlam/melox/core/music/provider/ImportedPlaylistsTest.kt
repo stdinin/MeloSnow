@@ -25,6 +25,14 @@ class ImportedPlaylistsTest {
         assertEquals(false, stored.isEditable)
     }
 
+    @Test fun onlyLocalSnapshotKeysAreRemovable() {
+        val key = ImportedPlaylists.key("alice", row.id)
+        assertFalse(ImportedPlaylists.owns(row.copy(id = id(key))))
+        for (bad in listOf("../$key", "$key.new", "favorites", key.dropLast(1) + "/")) {
+            assertFalse(ImportedPlaylists.owns(row.copy(id = MusicResourceId(MusicSource.Local, bad))))
+        }
+    }
+
     @Test fun retainsOrderAndRepeatedTracks() = runBlocking {
         val result = readImportPages(row, { true }) { page ->
             MusicPlaylistDetail(row, if (page == 1) listOf(track, track) else listOf(track.copy(id = id("b"))), 3L)
