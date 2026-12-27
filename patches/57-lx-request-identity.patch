@@ -1,0 +1,52 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -41,7 +41,7 @@
+     context: Context,
+ ) {
+     private val appContext = context.applicationContext
+-    private val inFlight = ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<LxUserPlaybackResult?>>()
++    private val inFlight = ConcurrentHashMap<LxRequestKey, java.util.concurrent.CompletableFuture<LxUserPlaybackResult?>>()
+ 
+     private val failedLinks = LxFailedLinks()
+     internal fun rejectLink(url: String) = failedLinks.reject(url)
+@@ -122,12 +122,13 @@
+ 
+     internal fun resolve(track: MusicTrack, quality: AudioQualityTier): LxUserPlaybackResult? {
+         if (track.id.sourceId.builtIn == null && LxMiguCatalog.ids(track.id) == null) return null
+-        val requestKey = "${track.id.sourceId.value}:${track.id.value}:${quality.name}:${cacheIdentity()}"
++        val requestKey = LxRequestKey(track, quality, cacheIdentity())
+         val pending = java.util.concurrent.CompletableFuture<LxUserPlaybackResult?>()
+         val existing = inFlight.putIfAbsent(requestKey, pending)
+         if (existing != null) return lxAttempt { existing.get(45L, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
+         return try {
+             val resolved = resolveUncached(track, quality)
++            if (requestKey.scripts != cacheIdentity()) throw IOException("音源已变更，请重新播放")
+             pending.complete(resolved)
+             resolved
+         } catch (error: Throwable) {
+@@ -142,12 +143,12 @@
+         if (LxMiguCatalog.ids(track.id) != null)
+             return resolveSourceCandidates(track, quality, listOf("mg"))
+         val title = track.title
+-        val artist = track.artistText
++        val artist = track.artists.firstOrNull()?.name.orEmpty().trim()
+         // An ID suffices on the original platform. Never match across platforms without metadata.
+         val origin = lxSourceCode(track.id.source) ?: return null
+         // Do not initialize unrelated scripts or search other platforms on an original-ID hit.
+         resolveSourceCandidates(track, quality, listOf(origin))?.let { return it }
+-        if (title.isBlank() || artist.isBlank()) return null
++        if (title.isBlank() || artist.isBlank() || artist == "未知歌手") return null
+         val orderedSources = supportedLxSourceCodes().let { supported ->
+             LX_ALL_SOURCES.filter { it != origin && it in supported }
+         }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
+@@ -695,6 +695,8 @@
+                 )
+             }
+         }
++        if (opened.lxMediaKey != null && key.fallbackIdentity != fallbackIdentity())
++            throw IOException("音源已变更，请重新播放")
+         opened.nativeMediaCurrent?.let { NativeMediaRequest(it).verify() }
+         if (purpose.publishesQuality) ProviderPlaybackQualityRuntime.recordActual(id, quality, opened.actual, opened.bitrate, opened.format)
+         return opened

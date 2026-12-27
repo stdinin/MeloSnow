@@ -25,6 +25,14 @@ class LxRecordingMatchTest {
             candidate.copy(availability = TrackAvailability.SubscriptionRequired))))
     }
 
+    @Test fun sharedRequestsRespectRecordingMetadataAndScriptOrder() {
+        val request = LxRequestKey(target, AudioQualityTier.Standard, "one|two")
+        assertEquals(request, request.copy(track = target.copy()))
+        assertNotEquals(request, request.copy(track = target.copy(isrc = null)))
+        assertNotEquals(request, request.copy(track = target.copy(album = null)))
+        assertNotEquals(request, request.copy(scripts = "two|one"))
+    }
+
     @Test fun locatorRoundTripKeepsRecordingAndOnlySameSourceAlbumIds() {
         val fields = lxLocatorMetadata(target.copy(album = MusicAlbumRef(candidate.id, "A")))
         assertEquals("USABC2212345", fields["lxIsrc"])
