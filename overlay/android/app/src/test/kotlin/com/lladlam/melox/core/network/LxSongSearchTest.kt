@@ -33,6 +33,15 @@ class LxSongSearchTest {
         assertThrows(IOException::class.java) { lxSearchRows("kg", JSONObject("""{"error_code":400}""")) }
     }
 
+    @Test fun kugouReadsStructuredCreditsAndEditionOnGroupedTracks() {
+        val (rows, _, width) = lxSearchRows("kg", JSONObject("""{"data":{"lists":[
+            {"OriSongName":"<em>Demo</em>","Singers":[{"name":"A"},{"name":"B"}],
+             "Grp":[{"OriSongName":"Demo","Suffix":"(Live)"},{"SongName":"Demo (Live)","Suffix":"(Live)"}]}]}}"""))
+        assertEquals("A / B", rows.first().getString("SingerName"))
+        assertEquals(listOf("Demo", "Demo (Live)", "Demo (Live)"), rows.map { it.getString("SongName") })
+        assertEquals(1, width)
+    }
+
     @Test fun txGroupedVersionsDoNotInflatePageWidth() {
         val (rows, total, size) = lxSearchRows("tx", JSONObject(
             """{"req_0":{"data":{"body":{"item_song":[{"mid":"a","grp":[{"mid":"b"}]}]}}}}"""

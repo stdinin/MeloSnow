@@ -49,7 +49,7 @@ internal fun lxSearchRequest(platform: String, query: String, page: Int, limit: 
         "kw" -> builder.url("https://search.kuwo.cn/r.s?client=kt&ft=music&cluster=0&encoding=utf8&rformat=json&newver=1&vermerge=1&mobi=1&issubtitle=1"
             .toHttpUrl().newBuilder().addQueryParameter("all", query)
             .addQueryParameter("pn", (page-1).toString()).addQueryParameter("rn", limit.toString()).build())
-        "kg" -> builder.url("https://songsearch.kugou.com/song_search_v2?userid=0&platform=WebFilter&filter=2&iscorrection=1"
+        "kg" -> builder.url("https://songsearch.kugou.com/song_search_v2?userid=0&clientver=&platform=WebFilter&filter=2&iscorrection=1&area_code=1"
             .toHttpUrl().newBuilder().addQueryParameter("keyword", query)
             .addQueryParameter("page", page.toString()).addQueryParameter("pagesize", limit.toString()).build())
         "tx" -> {
@@ -94,11 +94,27 @@ internal fun lxSearchRows(platform: String, root: JSONObject): Triple<List<JSONO
     val rows = buildList {
         for (i in 0 until list.length()) {
             val row = list.optJSONObject(i) ?: continue
-            add(row)
+            add(if (platform == "kg") lxKugouRow(row) else row)
             val group = row.optJSONArray(if (platform == "kg") "Grp" else "grp") ?: continue
-            for (j in 0 until group.length()) group.optJSONObject(j)?.let { add(it) }
+            for (j in 0 until group.length()) group.optJSONObject(j)?.let { add(if (platform == "kg") lxKugouRow(it) else it) }
         }
     }
     // Grouped versions are extra tracks, not additional positions in the upstream page.
     return Triple(rows, total.takeIf { it >= 0 }, list.length())
+}
+
+// LX kg musicSearch.filterData uses the original title plus edition and ordered singer credits.
+private fun lxKugouRow(row: JSONObject): JSONObject {
+    fun clean(value: Any?) = (value as? String)?.replace(Regex("(?i)</?em>"), "")?.trim().orEmpty()
+    val title = clean(row.opt("OriSongName")).ifBlank { clean(row.opt("SongName")) }
+    val suffix = clean(row.opt("Suffix"))
+    if (title.isNotEmpty()) row.put("SongName", if (suffix.isEmpty() || title.endsWith(suffix, true))
+        title else "$title $suffix")
+    val singers = row.optJSONArray("Singers") ?: return row
+    val names = (0 until singers.length()).mapNotNull { index ->
+        val singer = singers.optJSONObject(index) ?: return@mapNotNull null
+        clean(singer.opt("name")).ifBlank { clean(singer.opt("Name")) }.takeIf(String::isNotEmpty)
+    }
+    if (names.isNotEmpty()) row.put("SingerName", names.joinToString(" / "))
+    return row
 }
