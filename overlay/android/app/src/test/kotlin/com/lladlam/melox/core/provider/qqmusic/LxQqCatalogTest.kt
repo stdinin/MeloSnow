@@ -49,4 +49,30 @@ class LxQqCatalogTest {
         assertEquals("z", result.tracks.single().id.value)
         assertEquals(false, result.hasMore)
     }
+
+    @Test fun recommendationsUsePublicIdsAndPreserveRepeatPositions() = runBlocking {
+        val feed = catalog("""{"FeedRsp":{"List":[{"Playlist":{"basic":{"tid":123,"title":"Test"}}}]}}""") {
+            assertEquals(20, it.getJSONObject("param").getJSONObject("FeedReq").getInt("From"))
+        }
+        val row = feed.playlists(2, 20).items.single()
+        assertEquals(TX_PUBLIC + "123", row.id.value)
+        assertEquals(false, row.isEditable)
+        val detail = catalog("""{"songlist":[{"mid":"a"},{"mid":"a"}],"total_song_num":4}""") {
+            assertEquals(123L, it.getJSONObject("param").getLong("disstid"))
+            assertEquals(2, it.getJSONObject("param").getInt("song_begin"))
+        }.playlist(row, 2, 2)
+        assertEquals(2, detail.tracks.size)
+        assertTrue(detail.preservesRepeatedTracks)
+        assertEquals(false, detail.hasMore)
+    }
+
+    @Test fun publicReaderRejectsAccountListsBeforeAnyRequest() {
+        val client = catalog("{}") { fail("must not contact anonymous service") }
+        val row = MusicPlaylistSummary(id(TX_PUBLIC + "123"), "Test")
+        for (invalid in listOf(row.copy(id = id("123")), row.copy(privateLibraryScope = "scope"),
+            row.copy(playlistWriteScope = "grant"), row.copy(privateCollectionId = "private"),
+            row.copy(id = id(TX_PUBLIC + "-1")))) {
+            assertThrows(IllegalArgumentException::class.java) { runBlocking { client.playlist(invalid, 1, 30) } }
+        }
+    }
 }

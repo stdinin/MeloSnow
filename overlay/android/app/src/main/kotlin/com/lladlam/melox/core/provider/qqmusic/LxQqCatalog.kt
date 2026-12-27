@@ -68,6 +68,55 @@ internal class LxQqCatalog(
         val result = songs(data, index, limit)
         MusicArtistDetail(artist, result.items, result.total, result.hasMore)
     }
+
+    suspend fun playlists(page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+        val index = page.coerceAtLeast(1)
+        val limit = size.coerceIn(1, 30)
+        val feed = JSONObject().put("From", (index - 1L) * limit).put("Size", limit)
+        val params = JSONObject().put("IsReqFeed", true).put("FeedReq", feed)
+        val data = request("music.playlist.PlaylistSquare", "GetRecommendWhole", params, 20, 1602)
+            .getJSONObject("FeedRsp")
+        val list = data.optJSONArray("List") ?: org.json.JSONArray()
+        val rows = buildList {
+            for (i in 0 until list.length()) {
+                val basic = list.optJSONObject(i)?.optJSONObject("Playlist")?.optJSONObject("basic") ?: continue
+                val tid = basic.optLong("tid", -1L).takeIf { it > 0 } ?: continue
+                val cover = basic.optJSONObject("cover")
+                add(MusicPlaylistSummary(
+                    id = MusicResourceId(MusicSource.QQMusic, TX_PUBLIC + tid),
+                    title = basic.optString("title").ifBlank { "QQ 音乐歌单" },
+                    artworkUrl = cover?.optString("medium_url")?.ifBlank { cover.optString("default_url") }
+                        ?.takeIf { it.isNotBlank() }?.replaceFirst("http://", "https://"),
+                    creatorName = basic.optJSONObject("creator")?.optString("nick"),
+                    description = basic.optString("desc").replace("<br>", "\n"),
+                    trackCount = basic.optInt("song_cnt", -1).takeIf { it >= 0 },
+                    playCount = basic.optLong("play_cnt", -1L).takeIf { it >= 0 },
+                    isEditable = false,
+                ))
+            }
+        }
+        val total = data.optLong("FromLimit", -1L).takeIf { it > 0 }
+        MusicPage(rows, index, limit, total, list.length() > 0 &&
+            (total?.let { index.toLong() * limit < it } ?: (list.length() == limit)))
+    }
+
+    suspend fun playlist(row: MusicPlaylistSummary, page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+        require(row.id.sourceId.builtIn == MusicSource.QQMusic && row.id.value.startsWith(TX_PUBLIC))
+        require(row.privateLibraryScope == null && row.privateCollectionId == null &&
+            row.playlistWriteScope == null && row.isEditable != true)
+        val raw = row.id.value.removePrefix(TX_PUBLIC)
+        val tid = requireNotNull(raw.toLongOrNull()?.takeIf { it > 0 && it.toString() == raw })
+        val index = page.coerceAtLeast(1)
+        val limit = size.coerceIn(1, 200)
+        val params = JSONObject().put("disstid", tid).put("song_begin", (index - 1L) * limit)
+            .put("song_num", limit).put("orderlist", 1).put("onlysonglist", 0)
+            .put("userinfo", 1).put("tag", 1).put("enc_host_uin", "")
+        val data = request("music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", params)
+        val info = data.optJSONObject("dirinfo")
+        if (info != null && info.optLong("disstid", tid) != tid) throw IOException("QQ 音乐歌单已变化")
+        val result = songs(data, index, limit, "songlist")
+        MusicPlaylistDetail(row, result.items, result.total, result.hasMore, preservesRepeatedTracks = true)
+    }
 }
 
 internal fun qqGuestClient(client: OkHttpClient) = client.newBuilder()
@@ -85,3 +134,5 @@ internal fun qqPublicTransport(client: OkHttpClient): (JSONObject) -> JSONObject
         }
     }
 }
+
+internal const val TX_PUBLIC = "lx-tx-public:"
