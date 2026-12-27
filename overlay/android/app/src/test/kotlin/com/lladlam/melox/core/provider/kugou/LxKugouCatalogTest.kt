@@ -77,4 +77,22 @@ class LxKugouCatalogTest {
         assertEquals(mapOf("摇滚" to 9L), catalog.categories())
         assertEquals(26L, kgPublicId(catalog.specials(9).single()))
     }
+    @Test fun albumSearchKeepsWirePageAndNeverConsultsAUser() = kotlinx.coroutines.runBlocking {
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            assertEquals("/api/v3/search/album", url.encodedPath)
+            assertEquals("A & B", url.queryParameter("keyword"))
+            assertEquals("2", url.queryParameter("page"))
+            assertNull(chain.request().header("Cookie"))
+            val body = """{"data":{"info":[{"albumid":12,"albumname":"name"},{"albumid":12}],"total":6}}"""
+            okhttp3.Response.Builder().request(chain.request()).code(200).message("OK")
+                .protocol(okhttp3.Protocol.HTTP_1_1).body(body.toResponseBody()).build()
+        }.build()
+        val catalog = LxKugouCatalog(http) { null }
+        val parser = KugouCatalogClient({ error("must not read account") }, http)
+        val result = catalog.albums(" A & B ", 2, 2, parser::parseAlbum)
+        assertEquals("12", result.items.single().id.value)
+        assertEquals("name", result.items.single().title)
+        assertTrue(result.hasMore)
+    }
 }

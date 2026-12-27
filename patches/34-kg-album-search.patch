@@ -1,0 +1,28 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
+@@ -125,7 +125,7 @@
+         page: Int,
+         pageSize: Int,
+     ): MusicPage<MusicAlbumSummary> =
+-        guestCatalog.albums(query, page, pageSize) ?: catalog.searchAlbums(query, page, pageSize)
++        lxCatalog.albums(query, page, pageSize, catalog::parseAlbum)
+ 
+     override suspend fun searchArtists(
+         query: String,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouCatalogClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouCatalogClient.kt
+@@ -188,12 +188,12 @@
+         )
+     }
+ 
+-    private fun parseAlbum(item: JSONObject): MusicAlbumSummary? {
++    internal fun parseAlbum(item: JSONObject): MusicAlbumSummary? {
+         val id = firstString(item, "album_id", "albumid", "albumId", "id")
+             .ifBlank { firstLong(item, "album_id", "albumid", "id").takeIf { it > 0 }?.toString().orEmpty() }
+         if (id.isBlank()) return null
+         val artistName = firstString(item, "author_name", "singername", "singer_name", "artist_name")
+-        val artistId = firstString(item, "author_id", "singer_id", "artist_id")
++        val artistId = firstString(item, "author_id", "singer_id", "singerid", "artist_id")
+         return MusicAlbumSummary(
+             id = MusicResourceId(source, id),
+             title = firstString(item, "album_name", "albumname", "name", "title").ifBlank { "酷狗专辑" },

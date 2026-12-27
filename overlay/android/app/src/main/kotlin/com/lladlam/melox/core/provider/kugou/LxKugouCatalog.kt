@@ -75,6 +75,22 @@ internal class LxKugouCatalog(client: OkHttpClient, private val parse: (JSONObje
             top.await()?.getOrNull().orEmpty())
     }
 
+    suspend fun albums(query: String, page: Int, size: Int,
+        parseAlbum: (JSONObject) -> MusicAlbumSummary?): MusicPage<MusicAlbumSummary> {
+        require(page >= 1 && size in 1..200)
+        if (query.isBlank()) return MusicPage(emptyList(), page, size, 0L)
+        val url = "https://msearch.kugou.com/api/v3/search/album?version=9108&iscorrection=1&plat=0&sver=2&with_res_tag=0"
+            .toHttpUrl().newBuilder().addQueryParameter("keyword", query.trim())
+            .addQueryParameter("page", page.toString()).addQueryParameter("pagesize", size.toString()).build()
+        val data = read(url)
+        val rows = data.getJSONArray("info")
+        val items = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.let(parseAlbum) }
+            .filter { (it.id.value.toLongOrNull() ?: 0) > 0 }.distinctBy { it.id }
+        val total = data.optLong("total", -1L).takeIf { it >= 0 }
+        return MusicPage(items, page, size, total, rows.length() > 0 &&
+            (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)))
+    }
+
     suspend fun searchPlaylists(query: String, page: Int, size: Int): MusicPage<MusicPlaylistSummary> {
         require(page >= 1 && size in 1..200)
         if (query.isBlank()) return MusicPage(emptyList(), page, size, 0L)
