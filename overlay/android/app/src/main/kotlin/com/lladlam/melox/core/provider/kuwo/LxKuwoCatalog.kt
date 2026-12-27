@@ -43,7 +43,11 @@ internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObjec
     suspend fun playlist(row: MusicPlaylistSummary, page: Int, size: Int): MusicPlaylistDetail {
         require(row.id.sourceId.builtIn == MusicSource.Kuwo && row.privateLibraryScope == null)
         require(row.id.value.startsWith(KW_PUBLIC))
-        val pid = kwId(row.id.value.removePrefix(KW_PUBLIC))
+        val pid = kwPlaylistId(row.id.value) { node ->
+            val url = "https://qukudata.kuwo.cn/q.k?op=query&cont=ninfo&pn=0&rn=1&fmt=json&src=mbox&level=2"
+                .toHttpUrl().newBuilder().addQueryParameter("node", node).build()
+            read(url)
+        }
         val body = read(kwWindow("https://nplserver.kuwo.cn/pl.svc?op=getlistinfo&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&newver=1", page, size)
             .addQueryParameter("pid", pid).build())
         val tracks = kwTracks(body).mapNotNull(parse)
@@ -90,17 +94,28 @@ internal fun kwTracks(body: JSONObject, album: MusicAlbumSummary? = null): List<
 
 internal const val KW_PUBLIC = "lx-kw-playlist:"
 
+private const val KW_NODE = "node:"
+
+internal suspend fun kwPlaylistId(raw: String, resolve: suspend (String) -> JSONObject): String {
+    require(raw.startsWith(KW_PUBLIC))
+    val value = raw.removePrefix(KW_PUBLIC)
+    if (!value.startsWith(KW_NODE)) return kwId(value)
+    val result = resolve(kwId(value.removePrefix(KW_NODE)))
+    return kwId(result.getJSONArray("child").getJSONObject(0).optString("sourceid"))
+}
+
 internal fun kwPlaylistPage(rows: org.json.JSONArray, page: Int, size: Int, count: Long): MusicPage<MusicPlaylistSummary> {
     val total = count.takeIf { it >= 0L }
     val items = buildList {
         for (i in 0 until rows.length()) {
             val item = rows.optJSONObject(i) ?: continue
-            if (item.optInt("digest", 8) !in setOf(5, 8)) continue
+            val digest = item.optInt("digest", 8)
+            if (digest !in setOf(5, 8)) continue
             val id = item.optLong("playlistid", item.optLong("id", -1L)).takeIf { it > 0 } ?: continue
             val name = item.optString("name").trim().takeIf { it.isNotEmpty() } ?: continue
             val image = item.optString("img").ifBlank { item.optString("pic") }
             add(MusicPlaylistSummary(
-                id = MusicResourceId(MusicSource.Kuwo, KW_PUBLIC + id),
+                id = MusicResourceId(MusicSource.Kuwo, KW_PUBLIC + (if (digest == 5) KW_NODE else "") + id),
                 title = name,
                 artworkUrl = image.takeIf { it.startsWith("https://") || it.startsWith("http://") },
                 creatorName = item.optString("uname").ifBlank { item.optString("nickname") },

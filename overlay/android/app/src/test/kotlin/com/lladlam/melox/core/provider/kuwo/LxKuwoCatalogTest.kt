@@ -35,4 +35,15 @@ class LxKuwoCatalogTest {
         val row = JSONObject("""{"playlistid":"77","nickname":"author","name":"list"}""")
         assertEquals("author", kwPlaylistPage(org.json.JSONArray().put(row), 1, 10, 1L).items.single().creatorName)
     }
+    @Test fun nodeAndDirectPlaylistWithSameIdStayDistinct() = kotlinx.coroutines.runBlocking {
+        val rows = org.json.JSONArray("""[{"digest":5,"id":9,"name":"A"},{"digest":8,"id":9,"name":"B"}]""")
+        val items = kwPlaylistPage(rows, 1, 2, 2).items
+        assertNotEquals(items.first().id, items.last().id)
+        val resolved = kwPlaylistId(items.first().id.value) {
+            assertEquals("9", it)
+            JSONObject("""{"child":[{"sourceid":42}]}""")
+        }
+        assertEquals("42", resolved)
+        assertEquals("9", kwPlaylistId(items.last().id.value) { error("direct ID") })
+    }
 }
