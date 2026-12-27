@@ -104,4 +104,14 @@ class LxQqCatalogTest {
         assertEquals(listOf("b", "a"), songs.items.map { it.id.value })
         assertFalse(songs.hasMore)
     }
+
+    @Test fun homeOnlyFetchesRequestedSectionsAndLimitsResults() = runBlocking {
+        val client = catalog("""{"songlist":[{"mid":"first"},{"mid":"second"}]}""") {
+            assertEquals("get_new_song_info", it.getString("method"))
+        }
+        val home = client.home(0, 1, 0) { _, _ -> error("charts disabled") }
+        assertEquals("first", home.newSongs.single().id.value)
+        assertTrue(home.recommendedPlaylists.isEmpty())
+        assertTrue(home.rankings.isEmpty())
+    }
 }

@@ -1,0 +1,21 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
+@@ -27,7 +27,6 @@
+ import com.lladlam.melox.core.music.provider.CatalogSearchCapability
+ import com.lladlam.melox.core.music.provider.FavoriteStateCapability
+ import com.lladlam.melox.core.music.provider.FavoriteToggleCapability
+-import com.lladlam.melox.core.music.provider.GuestHomeRequest
+ import com.lladlam.melox.core.music.provider.HomeFeedCapability
+ import com.lladlam.melox.core.music.provider.LyricsCapability
+ import com.lladlam.melox.core.music.provider.LocalAggregationCapability
+@@ -218,9 +217,7 @@
+         playlistLimit: Int,
+         newSongLimit: Int,
+         rankingLimit: Int,
+-    ): MusicHomeFeed = GuestHomeRequest(playlistLimit, newSongLimit, rankingLimit).select(guestCatalog::home) {
+-        api.homeFeed(it.playlistLimit, it.newSongLimit, it.rankingLimit)
+-    }
++    ): MusicHomeFeed = lxCatalog.home(playlistLimit, newSongLimit, rankingLimit, api::parseRankings)
+ 
+     override suspend fun accountProfile(): ProviderAccountProfile? = try {
+         accountSummary()?.let { ProviderAccountProfile(it.id, it.displayName, it.avatarUrl) }

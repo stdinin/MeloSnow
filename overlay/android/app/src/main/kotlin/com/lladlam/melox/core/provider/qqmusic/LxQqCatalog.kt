@@ -2,6 +2,7 @@ package com.lladlam.melox.core.provider.qqmusic
 
 import com.lladlam.melox.core.music.model.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runInterruptible
 import okhttp3.CookieJar
 import okhttp3.MediaType.Companion.toMediaType
@@ -169,6 +170,33 @@ internal class LxQqCatalog(
         val total = info?.optLong("totalNum", -1L)?.takeIf { it >= 0 }
         if (total != null) data.put("totalNum", total)
         songs(data, index, limit, key)
+    }
+
+    suspend fun home(playlistLimit: Int, songLimit: Int, chartLimit: Int,
+        parseCharts: (JSONObject, Int) -> List<MusicRankingSummary>) = kotlinx.coroutines.coroutineScope {
+        val lists = async { section(playlistLimit) { playlists(1, it).items } }
+        val tracks = async { section(songLimit) { limit ->
+            runInterruptible(Dispatchers.IO) {
+                val data = request("newsong.NewSongServer", "get_new_song_info", JSONObject().put("type", 5))
+                songs(data, 1, limit, if (data.has("songlist")) "songlist" else "songs").items.take(limit)
+            }
+        } }
+        val tops = async { section(chartLimit) { charts(1, it, parseCharts).items } }
+        val results = listOfNotNull(lists.await(), tracks.await(), tops.await())
+        if (results.isNotEmpty() && results.all { it.isFailure }) throw results.first().exceptionOrNull()!!
+        MusicHomeFeed(lists.await()?.getOrNull().orEmpty(), tracks.await()?.getOrNull().orEmpty(),
+            tops.await()?.getOrNull().orEmpty())
+    }
+
+    private suspend fun <T> section(limit: Int, load: suspend (Int) -> List<T>): Result<List<T>>? {
+        if (limit <= 0) return null
+        return try {
+            Result.success(load(limit))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 }
 
