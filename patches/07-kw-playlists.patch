@@ -1,0 +1,23 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
+@@ -46,7 +46,7 @@
+     LyricsCapability,
+     UserLibraryCapability,
+     AccountProfileCapability,
+-    PlaylistCapability, com.lladlam.melox.core.music.provider.AlbumCapability {
++    com.lladlam.melox.core.music.provider.PlaylistCatalogCapability, com.lladlam.melox.core.music.provider.AlbumCapability {
+     override val source: MusicSource = MusicSource.Kuwo
+     override val displayName: String = source.displayName
+     override val capabilities: Set<MusicCapability> = setOf(
+@@ -150,8 +150,11 @@
+         }
+     }
+ 
++    override suspend fun playlists(page: Int, pageSize: Int) = lxCatalog.playlists(page, pageSize)
++
+     override suspend fun playlistDetail(playlist: MusicPlaylistSummary, page: Int, pageSize: Int): MusicPlaylistDetail = withContext(Dispatchers.IO) {
+         require(playlist.id.sourceId.builtIn == source)
++        if (playlist.id.value.startsWith(KW_PUBLIC)) return@withContext lxCatalog.playlist(playlist, page, pageSize)
+         privateCatalog.load(playlist.id.value, page, pageSize, sessionProvider, ::linkedCatalogPlugin,
+             native = { expected -> playlists.detail(playlist, page, pageSize, expected) }) { expected, pin ->
+             LinkedPluginLibrary.detail(appContext, playlist, page, pageSize, { matchesGrant(expected, it) }, pin::matches) { accountAt(expected) }

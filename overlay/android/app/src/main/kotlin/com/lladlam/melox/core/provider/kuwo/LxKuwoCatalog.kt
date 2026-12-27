@@ -24,6 +24,27 @@ internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObjec
         }
     }
 
+    suspend fun playlists(page: Int, size: Int): MusicPage<MusicPlaylistSummary> {
+        require(page > 0 && size in 1..200)
+        val url = "https://wapi.kuwo.cn/api/pc/classify/playlist/getRcmPlayList".toHttpUrl().newBuilder()
+            .addQueryParameter("pn", page.toString()).addQueryParameter("rn", size.toString())
+            .addQueryParameter("order", "hot").addQueryParameter("loginUid", "0").addQueryParameter("loginSid", "0")
+        val data = read(url.build()).getJSONObject("data")
+        return kwPlaylistPage(data.getJSONArray("data"), page, size, data.optLong("total", -1L))
+    }
+
+    suspend fun playlist(row: MusicPlaylistSummary, page: Int, size: Int): MusicPlaylistDetail {
+        require(row.id.sourceId.builtIn == MusicSource.Kuwo && row.privateLibraryScope == null)
+        require(row.id.value.startsWith(KW_PUBLIC))
+        val pid = kwId(row.id.value.removePrefix(KW_PUBLIC))
+        val body = read(kwWindow("https://nplserver.kuwo.cn/pl.svc?op=getlistinfo&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&newver=1", page, size)
+            .addQueryParameter("pid", pid).build())
+        val tracks = kwTracks(body).mapNotNull(parse)
+        val total = body.optLong("total", -1L).takeIf { it >= 0L }
+        return MusicPlaylistDetail(row, tracks, total, tracks.isNotEmpty() &&
+            (total?.let { page.toLong() * size < it } ?: (tracks.size >= size)), preservesRepeatedTracks = true)
+    }
+
     suspend fun album(row: MusicAlbumSummary, page: Int, size: Int): MusicAlbumDetail {
         require(row.id.sourceId.builtIn == MusicSource.Kuwo)
         val body = read(kwWindow("https://search.kuwo.cn/r.s", page, size)
@@ -58,4 +79,31 @@ internal fun kwTracks(body: JSONObject, album: MusicAlbumSummary? = null): List<
             .put("ALBUMID", album?.id?.value ?: row.optString("albumid"))
             .put("FORMATS", row.optString("formats")).put("N_MINFO", row.optString("N_MINFO")))
     }
+}
+
+internal const val KW_PUBLIC = "lx-kw-playlist:"
+
+internal fun kwPlaylistPage(rows: org.json.JSONArray, page: Int, size: Int, count: Long): MusicPage<MusicPlaylistSummary> {
+    val total = count.takeIf { it >= 0L }
+    val items = buildList {
+        for (i in 0 until rows.length()) {
+            val item = rows.optJSONObject(i) ?: continue
+            if (item.optInt("digest", 8) !in setOf(5, 8)) continue
+            val id = item.optLong("playlistid", item.optLong("id", -1L)).takeIf { it > 0 } ?: continue
+            val name = item.optString("name").trim().takeIf { it.isNotEmpty() } ?: continue
+            val image = item.optString("img").ifBlank { item.optString("pic") }
+            add(MusicPlaylistSummary(
+                id = MusicResourceId(MusicSource.Kuwo, KW_PUBLIC + id),
+                title = name,
+                artworkUrl = image.takeIf { it.startsWith("https://") || it.startsWith("http://") },
+                creatorName = item.optString("uname").ifBlank { item.optString("nickname") },
+                description = item.optString("desc").ifBlank { item.optString("intro") },
+                trackCount = item.optInt("total", item.optInt("songnum", -1)).takeIf { it >= 0 },
+                playCount = item.optLong("listencnt", item.optLong("playcnt", -1L)).takeIf { it >= 0 },
+                isEditable = false,
+            ))
+        }
+    }
+    return MusicPage(items, page, size, total, rows.length() > 0 &&
+        (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)))
 }

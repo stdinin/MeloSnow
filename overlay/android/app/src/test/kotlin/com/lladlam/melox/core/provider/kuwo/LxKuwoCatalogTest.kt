@@ -16,4 +16,13 @@ class LxKuwoCatalogTest {
         assertEquals("9", tracks.single().getString("ALBUMID"))
         assertThrows(IllegalArgumentException::class.java) { kwId("-1") }
     }
+    @Test fun publicPlaylistsDoNotCollideWithPrivateIdsOrAlbums() {
+        val rows = org.json.JSONArray("""[{"digest":13,"id":9,"name":"album"},{"digest":8,"id":9,"name":"playlist"}]""")
+        val page = kwPlaylistPage(rows, 1, 2, 3)
+        assertTrue(page.hasMore)
+        assertEquals("lx-kw-playlist:9", page.items.single().id.value)
+        assertEquals(false, page.items.single().isEditable)
+        val tracks = kwTracks(JSONObject("""{"musiclist":[{"id":1},{"id":1}]}"""))
+        assertEquals(2, tracks.size)
+    }
 }
