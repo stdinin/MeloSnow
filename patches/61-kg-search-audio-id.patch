@@ -1,0 +1,73 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/model/MusicModels.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/model/MusicModels.kt
+@@ -125,6 +125,7 @@
+         val hash: String,
+         val albumAudioId: Long? = null,
+         val albumId: String? = null,
++        val audioId: Long? = null,
+     ) : ProviderTrackMetadata
+ 
+     data class Kuwo(
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouApiClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouApiClient.kt
+@@ -371,6 +371,7 @@
+             providerMetadata = ProviderTrackMetadata.Kugou(
+                 hash = hash,
+                 albumAudioId = albumAudioId,
++                audioId = kugouFirstLong(item, "Audioid", "AudioID", "audio_id").takeIf { it > 0L },
+                 albumId = albumId,
+             ),
+             bestQuality = quality?.tier,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/model/MeloXTrackJson.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/model/MeloXTrackJson.kt
+@@ -146,7 +146,7 @@
+     private fun metadataKeys(type: String): Set<String> = setOf("type") + when (type) {
+         "netease" -> setOf("numericId")
+         "qq" -> setOf("songMid", "mediaMid", "numericSongId")
+-        "kugou" -> setOf("hash", "albumAudioId", "albumId")
++        "kugou" -> setOf("hash", "albumAudioId", "albumId", "audioId")
+         "kuwo" -> setOf("mid")
+         "apple" -> setOf("catalogId", "storefront", "previewUrl")
+         "bilibili" -> setOf("bvid", "cid", "aid", "page", "tag")
+@@ -187,6 +187,7 @@
+                 put("type", "kugou")
+                 put("hash", metadata.hash)
+                 metadata.albumAudioId?.let { put("albumAudioId", it) }
++                metadata.audioId?.let { put("audioId", it) }
+                 metadata.albumId?.let { put("albumId", it) }
+             }
+             is ProviderTrackMetadata.Kuwo -> {
+@@ -241,6 +242,7 @@
+                 ProviderTrackMetadata.Kugou(
+                     hash = hash,
+                     albumAudioId = value.optLong("albumAudioId", 0L).takeIf { it > 0L },
++                    audioId = value.optLong("audioId", 0L).takeIf { it > 0L },
+                     albumId = value.optString("albumId").takeIf(String::isNotBlank),
+                 )
+             } ?: ProviderTrackMetadata.Empty
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouLocator.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouLocator.kt
+@@ -6,8 +6,10 @@
+ 
+ internal val kugouLocator = LegacyLocatorCodec(
+     sources = setOf(MusicSource.Kugou, MusicSource.KugouLite),
+-    decode = { id, query -> ProviderTrackMetadata.Kugou(id, query("kgAlbumAudioId")?.toLongOrNull(), query("kgAlbumId")?.takeIf(String::isNotBlank)) },
++    decode = { id, query -> ProviderTrackMetadata.Kugou(id, query("kgAlbumAudioId")?.toLongOrNull(), query("kgAlbumId")?.takeIf(String::isNotBlank),
++        audioId = query("kgAudioId")?.toLongOrNull()?.takeIf { it > 0L }) },
+     writer = locatorWriter<ProviderTrackMetadata.Kugou> { row, _, add ->
++        row.audioId?.let { add("kgAudioId", it.toString()) }
+         row.albumAudioId?.let { add("kgAlbumAudioId",it.toString()) }; row.albumId?.takeIf(String::isNotBlank)?.let { add("kgAlbumId",it) }
+     },
+ )
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserScriptContract.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserScriptContract.kt
+@@ -28,7 +28,8 @@
+         String.format(Locale.ROOT, "%02d:%02d", seconds / 60L, seconds % 60L)
+     }
+     val migu = if (sourceCode == "mg") com.lladlam.melox.core.network.LxMiguCatalog.ids(track.id) else null
+-    val songId = migu?.first ?: track.id.value
++    val kgId = if (sourceCode == "kg") (track.providerMetadata as? ProviderTrackMetadata.Kugou)?.audioId else null
++    val songId = migu?.first ?: kgId?.toString() ?: track.id.value
+     val albumId = track.album?.id?.value.orEmpty()
+     val qualityEntry = listOf(mapOf("type" to quality, "size" to null))
+     val qualityMap = mapOf(quality to mapOf<String, Any?>("size" to null))
