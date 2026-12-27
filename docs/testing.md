@@ -117,3 +117,9 @@ b79a8a3 修复缺少 totalCount 时一组返回整页歌曲却无法翻页的问
 [Android #91](https://github.com/stdinin/MeloSnow/actions/runs/52148112626) 通过，360 份 JUnit XML 共 1684 项，1679 通过、5 跳过、0 失败、0 错误。[归档](https://github.com/stdinin/MeloSnow/actions/runs/52148112626/artifacts/17992011788) SHA-256 与 GitHub 一致，ZIP 与内层 APK 完整性通过。arm64 debug APK 为 69,166,031 字节，SHA-256 为 4158c4c654d9172682e88823ae7f1c5ab3a87064b08bc91c6b7938ee9f6f4dfb。
 
 后续设备验收：在搜索页用“咪咕：”前缀配合授权测试环境核对翻页与回退，在收藏导入界面核对末页取消后本机副本和续传进度。未验证真机安装、签名覆盖、联网或播放。
+
+### 咪咕搜索异常响应
+
+4fb24de 使用模拟 JSON 复现错误类型的 songResultData 或 resultList 被视为空页的问题。修复后由搜索页现有异常处理提示错误，缺失、null 和正常空列表仍返回空页。本地解析测试先失败再通过，两项均通过，bash build.sh prepare 与 git diff --check 通过。
+
+[Android #92](https://github.com/stdinin/MeloSnow/actions/runs/52149870393) 的 360 份 XML 合计 1680 通过、5 跳过、0 失败、0 错误。[归档](https://github.com/stdinin/MeloSnow/actions/runs/52149870393/artifacts/17993135047) 摘要与 GitHub 一致，ZIP 和 arm64 debug APK 完整性通过。APK 为 69,166,091 字节，SHA-256 为 9180ec1590960490cc214536352d242e75246300d8578524afb9bf86f937a62f。待设备验证异常提示和重试，未联网访问音乐平台。
