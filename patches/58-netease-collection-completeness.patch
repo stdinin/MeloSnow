@@ -1,0 +1,67 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseCollectionDetailsClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseCollectionDetailsClient.kt
+@@ -160,7 +160,7 @@
+      * authenticated eapi client used by albumDetail() and maps it into
+      * MeloXAlbumSummary.
+      */
+-    suspend fun savedAlbums(limit: Int = 100, offset: Int = 0): List<MeloXAlbumSummary> =
++    suspend fun savedAlbums(limit: Int = 100, offset: Int = 0, observePage: ((JSONObject, Int) -> Unit)? = null): List<MeloXAlbumSummary> =
+         withContext(Dispatchers.IO) {
+             val logged = NeteaseSessionStore.containsMusicU(cookieProvider())
+             val data = JSONObject().put("limit", limit).put("offset", offset).put("total", true)
+@@ -171,7 +171,8 @@
+             }
+             val values = response.optJSONArray("data")
+                 ?: response.optJSONArray("albums")
+-                ?: JSONArray()
++            observePage?.invoke(response, values?.length() ?: -1)
++            if (values == null) return@withContext emptyList()
+             buildList {
+                 for (index in 0 until values.length()) {
+                     val album = parseAlbum(values.optJSONObject(index)) ?: continue
+@@ -187,7 +188,7 @@
+      * followedArtists through LibraryCollectionCapability; NetEase does not yet,
+      * so this real endpoint is kept next to the existing follow/unfollow calls.
+      */
+-    suspend fun followedArtists(limit: Int = 100, offset: Int = 0): List<MusicArtistSummary> =
++    suspend fun followedArtists(limit: Int = 100, offset: Int = 0, observePage: ((JSONObject, Int) -> Unit)? = null): List<MusicArtistSummary> =
+         withContext(Dispatchers.IO) {
+             val logged = NeteaseSessionStore.containsMusicU(cookieProvider())
+             val data = JSONObject().put("limit", limit).put("offset", offset).put("total", true)
+@@ -198,7 +199,8 @@
+             }
+             val values = response.optJSONArray("data")
+                 ?: response.optJSONArray("artists")
+-                ?: JSONArray()
++            observePage?.invoke(response, values?.length() ?: -1)
++            if (values == null) return@withContext emptyList()
+             buildList {
+                 for (index in 0 until values.length()) {
+                     val value = values.optJSONObject(index) ?: continue
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteasePlaylistTransfer.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteasePlaylistTransfer.kt
+@@ -24,18 +24,20 @@
+ 
+     internal suspend fun savedAlbums(page: Int, size: Int): MusicPage<MusicAlbumSummary> {
+         cookie()
+-        val rows = collections.savedAlbums(size, (page - 1) * size).map { row ->
++        val info = com.lladlam.melox.core.network.CollectionPageInfo(page, size)
++        val rows = collections.savedAlbums(size, (page - 1) * size, info::capture).map { row ->
+             MusicAlbumSummary(MusicResourceId(MusicSource.Netease, row.id.toString()), row.name, row.artworkUrl,
+                 listOf(MusicArtistRef(name = row.artistText)), row.releaseDate)
+         }
+         cookie()
+-        return MusicPage(rows, page, size)
++        return info.checked(rows)
+     }
+     internal suspend fun followedArtists(page: Int, size: Int): MusicPage<MusicArtistSummary> {
+         cookie()
+-        val rows = collections.followedArtists(size, (page - 1) * size)
++        val info = com.lladlam.melox.core.network.CollectionPageInfo(page, size)
++        val rows = collections.followedArtists(size, (page - 1) * size, info::capture)
+         cookie()
+-        return MusicPage(rows, page, size)
++        return info.checked(rows)
+     }
+     private val search = NeteaseSearchClient(http, ::cookie)
+ 
