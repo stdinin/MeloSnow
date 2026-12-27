@@ -1,0 +1,19 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
+@@ -127,6 +127,7 @@
+     )
+ 
+     private val lxSearch = com.lladlam.melox.core.network.LxSongSearch(httpClient, "tx")
++    private val lxCatalog = LxQqCatalog({ catalog.parseTrack(it) }, qqPublicTransport(httpClient))
+ 
+     override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> =
+         lxSearch.search(query, page, pageSize, { row -> catalog.parseTrack(row, assumePlayable = true) })
+@@ -309,7 +310,7 @@
+         page: Int,
+         pageSize: Int,
+     ): MusicAlbumDetail =
+-        guestCatalog.albumDetail(album, page, pageSize) ?: catalog.albumDetail(album, page, pageSize)
++        lxCatalog.album(album, page, pageSize)
+ 
+     override suspend fun artistDetail(
+         artist: MusicArtistSummary,

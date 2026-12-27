@@ -1,0 +1,76 @@
+package com.lladlam.melox.core.provider.qqmusic
+
+import com.lladlam.melox.core.music.model.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import okhttp3.CookieJar
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/** Public QQ catalog only. Never use the account client or its credential refresh interceptor here. */
+internal class LxQqCatalog(
+    private val parseTrack: (JSONObject) -> MusicTrack?,
+    private val send: (JSONObject) -> JSONObject,
+) {
+    private fun request(module: String, method: String, params: JSONObject, ct: Int = 24, cv: Int = 4747474): JSONObject {
+        val comm = JSONObject().put("uin", 0).put("ct", ct).put("cv", cv).put("format", "json")
+            .put("inCharset", "utf-8").put("outCharset", "utf-8")
+        val req = JSONObject().put("module", module).put("method", method).put("param", params)
+        val root = send(JSONObject().put("comm", comm).put("req_0", req))
+        val result = root.optJSONObject("req_0")
+        if (root.optInt("code", 0) != 0 || result == null || result.optInt("code", 0) != 0) {
+            throw IOException("QQ 音乐公开目录请求失败 ($method)")
+        }
+        return result.optJSONObject("data") ?: throw IOException("QQ 音乐目录缺少数据 ($method)")
+    }
+
+    private fun songs(data: JSONObject, page: Int, size: Int, key: String = "songList"): MusicPage<MusicTrack> {
+        val list = data.optJSONArray(key) ?: throw IOException("QQ 音乐目录缺少歌曲列表")
+        val rows = buildList {
+            for (i in 0 until list.length()) {
+                val row = list.optJSONObject(i) ?: continue
+                val song = row.optJSONObject("songInfo") ?: row.optJSONObject("trackInfo")
+                    ?: row.optJSONObject("track_info") ?: row
+                parseTrack(song)?.let { add(it) }
+            }
+        }
+        val total = listOf("totalNum", "total_num", "total", "total_song_num")
+            .firstNotNullOfOrNull { data.optLong(it, -1L).takeIf { n -> n >= 0 } }
+        return MusicPage(rows, page, size, total, list.length() > 0 &&
+            (total?.let { page.toLong() * size < it } ?: (list.length() >= size)))
+    }
+
+    suspend fun album(album: MusicAlbumSummary, page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+        val id = album.id.value
+        require(album.id.source == MusicSource.QQMusic && id.isNotBlank())
+        val index = page.coerceAtLeast(1)
+        val limit = size.coerceIn(1, 200)
+        val params = JSONObject().put("begin", (index - 1L) * limit).put("num", limit)
+        val numeric = id.toLongOrNull()
+        if (numeric == null) params.put("albumMid", id) else params.put("albumId", numeric)
+        val data = request("music.musichallAlbum.AlbumSongList", "GetAlbumSongList", params)
+        val result = songs(data, index, limit)
+        MusicAlbumDetail(album, result.items, result.total, result.hasMore)
+    }
+}
+
+internal fun qqGuestClient(client: OkHttpClient) = client.newBuilder()
+    .cookieJar(CookieJar.NO_COOKIES).callTimeout(12, TimeUnit.SECONDS).build()
+
+internal fun qqPublicTransport(client: OkHttpClient): (JSONObject) -> JSONObject {
+    val http = qqGuestClient(client)
+    return { payload ->
+        val request = Request.Builder().url("https://u.y.qq.com/cgi-bin/musicu.fcg")
+            .header("Referer", "https://y.qq.com/")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+        http.newCall(request).execute().use {
+            if (!it.isSuccessful) throw IOException("QQ 音乐目录 HTTP ${it.code}")
+            JSONObject(it.body.string())
+        }
+    }
+}
