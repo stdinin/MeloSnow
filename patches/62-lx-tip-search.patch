@@ -1,0 +1,65 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -495,33 +495,52 @@
+             searchHistory = SearchHistoryStore.load(context)
+         }
+     }
+-    // 候选：对齐 meilox fallback —— 无 suggest 专用 API，用 searchSongs 前几条标题当候选。
++    var searchTrigger by rememberSaveable(source.name) { mutableIntStateOf(0) }
++    var skipSearchDebounce by rememberSaveable(source.name) { mutableStateOf(false) }
++    var kind by rememberSaveable(source.name) { mutableStateOf(MeloXSearchKind.Songs) }
++    // 候选：优先走洛雪专用 tipSearch 接口，无结果或失败时回退到 searchSongs 前几条标题。
+     val suggestionProvider = if (selectedPlugin == null) currentProvider else pluginProvider
+-    var searchSuggestions by remember(source, selectedPlugin, suggestionProvider, pluginGeneration, query) {
++    val tipSearch = remember { com.lladlam.melox.core.network.LxTipSearch(com.lladlam.melox.core.network.MeloXHttpClient.shared) }
++    var searchSuggestions by remember(source, selectedPlugin, suggestionProvider, pluginGeneration, query, kind, unifiedEnabled, unifiedSources) {
+         mutableStateOf<List<String>>(emptyList())
+     }
+-    LaunchedEffect(query, searchActive, suggestionProvider, pluginGeneration) {
++    LaunchedEffect(query, searchActive, source, kind, unifiedEnabled, unifiedSources, suggestionProvider, pluginGeneration) {
+         val keyword = query.trim()
+         val target = suggestionProvider
+         val capability = target?.takeIf {
+             it.supports(com.lladlam.melox.core.music.provider.MusicCapability.Search)
+         } as? SearchCapability
+-        if (!searchActive || keyword.isEmpty() || capability == null || LxMiguCatalog.keyword(keyword) != null) {
++        val miguPrefixed = selectedPlugin == null && kind == MeloXSearchKind.Songs && LxMiguCatalog.keyword(keyword) != null
++        val tipTarget = com.lladlam.melox.core.network.lxTipSearchTarget(
++            source = source,
++            selectedPlugin = selectedPlugin,
++            kind = kind,
++            query = keyword,
++            unifiedEnabled = unifiedEnabled,
++            unifiedSources = unifiedSources,
++        )
++        if (!searchActive || keyword.isEmpty() || (tipTarget == null && (capability == null || miguPrefixed))) {
+             searchSuggestions = emptyList()
+             return@LaunchedEffect
+         }
+-        delay(300)
+-        searchCatch("搜索失败") { capability.searchSongs(keyword, pageSize = 8).items.map { it.title }.distinct().take(8) }
++        delay(200)
++        searchCatch("搜索失败") {
++            val lxItems = tipTarget?.let { t ->
++                runCatching { tipSearch.suggest(t.platform, t.query) }
++                    .onFailure { if (it is CancellationException) throw it }
++                    .getOrDefault(emptyList())
++                    .map { item -> if (t.prefix.isEmpty()) item else "${t.prefix}$item" }
++                    .distinct()
++            }.orEmpty()
++            if (lxItems.isNotEmpty() || tipTarget?.allowFallback == false || capability == null) lxItems
++            else capability.searchSongs(keyword, pageSize = 8).items.map { it.title }.distinct().take(8)
++        }
+             .onSuccess {
+                 if (query.trim() == keyword && searchActive && (selectedPlugin == null || target != null &&
+                         providerRegistry.generation == pluginGeneration && providerRegistry[target.sourceId] === target)) searchSuggestions = it
+             }
+             .onFailure { searchSuggestions = emptyList() }
+     }
+-
+-    var searchTrigger by rememberSaveable(source.name) { mutableIntStateOf(0) }
+-    var skipSearchDebounce by rememberSaveable(source.name) { mutableStateOf(false) }
+-    var kind by rememberSaveable(source.name) { mutableStateOf(MeloXSearchKind.Songs) }
+     val linkedSongId = remember(query, selectedPlugin, source) {
+         if (selectedPlugin == null && source == MusicSource.Netease) parseSongLink(query.trim()) else null
+     }
