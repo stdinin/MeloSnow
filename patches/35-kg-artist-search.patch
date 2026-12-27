@@ -1,0 +1,22 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
+@@ -132,7 +132,7 @@
+         page: Int,
+         pageSize: Int,
+     ): MusicPage<MusicArtistSummary> =
+-        guestCatalog.artists(query, page, pageSize) ?: catalog.searchArtists(query, page, pageSize)
++        lxCatalog.artists(query, page, pageSize, catalog::parseArtist)
+ 
+     override suspend fun lyrics(track: MusicTrack): LyricsDocument = lyrics.lyrics(track)
+ 
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouCatalogClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouCatalogClient.kt
+@@ -211,7 +211,7 @@
+         )
+     }
+ 
+-    private fun parseArtist(item: JSONObject): MusicArtistSummary? {
++    internal fun parseArtist(item: JSONObject): MusicArtistSummary? {
+         val id = firstString(item, "author_id", "authorid", "singer_id", "singerid", "id")
+             .ifBlank { firstLong(item, "author_id", "authorid", "singer_id", "id").takeIf { it > 0 }?.toString().orEmpty() }
+         if (id.isBlank()) return null

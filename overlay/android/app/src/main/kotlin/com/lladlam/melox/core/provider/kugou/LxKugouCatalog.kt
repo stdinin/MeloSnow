@@ -75,6 +75,21 @@ internal class LxKugouCatalog(client: OkHttpClient, private val parse: (JSONObje
             top.await()?.getOrNull().orEmpty())
     }
 
+    suspend fun artists(query: String, page: Int, size: Int,
+        parseArtist: (JSONObject) -> MusicArtistSummary?): MusicPage<MusicArtistSummary> {
+        require(page >= 1 && size in 1..200)
+        if (query.isBlank()) return MusicPage(emptyList(), page, size, 0L)
+        // This directory can ignore page. Slice a single bounded result locally.
+        val url = "https://mobilecdn.kugou.com/api/v3/search/singer?format=json&page=1&pagesize=10"
+            .toHttpUrl().newBuilder().addQueryParameter("keyword", query.trim()).build()
+        val body = read(url, nested = false)
+        val rows = body.optJSONArray("data") ?: body.getJSONObject("data").getJSONArray("info")
+        val hits = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.let(parseArtist) }
+            .filter { (it.id.value.toLongOrNull() ?: 0) > 0 }.distinctBy { it.id }.take(10)
+        val start = ((page - 1L) * size).coerceAtMost(hits.size.toLong()).toInt()
+        return MusicPage(hits.drop(start).take(size), page, size, hits.size.toLong())
+    }
+
     suspend fun albums(query: String, page: Int, size: Int,
         parseAlbum: (JSONObject) -> MusicAlbumSummary?): MusicPage<MusicAlbumSummary> {
         require(page >= 1 && size in 1..200)

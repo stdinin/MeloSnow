@@ -95,4 +95,21 @@ class LxKugouCatalogTest {
         assertEquals("name", result.items.single().title)
         assertTrue(result.hasMore)
     }
+    @Test fun singerSearchDoesNotRepeatTheFirstPage() = kotlinx.coroutines.runBlocking {
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            assertEquals("/api/v3/search/singer", url.encodedPath)
+            assertEquals("1", url.queryParameter("page"))
+            val body = """{"status":1,"data":[{"singerid":7,"singername":"A"},{"singerid":7,"singername":"A"},{"singerid":9,"singername":"B"}]}"""
+            okhttp3.Response.Builder().request(chain.request()).code(200).message("OK")
+                .protocol(okhttp3.Protocol.HTTP_1_1).body(body.toResponseBody()).build()
+        }.build()
+        val catalog = LxKugouCatalog(http) { null }
+        val parser = KugouCatalogClient({ error("must not read account") }, http)
+        val page = catalog.artists("artist", 2, 1, parser::parseArtist)
+        assertEquals("9", page.items.single().id.value)
+        assertEquals(2L, page.total)
+        assertFalse(page.hasMore)
+        assertTrue(catalog.artists("artist", 3, 1, parser::parseArtist).items.isEmpty())
+    }
 }
