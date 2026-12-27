@@ -1,0 +1,171 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteasePlaylistTransfer.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteasePlaylistTransfer.kt
+@@ -13,6 +13,8 @@
+ /** Preserve the old private destination visibility; never rebind mid-transfer or replay a write. */
+ internal class NeteasePlaylistTransfer(readCookie: () -> String, http: OkHttpClient, context: Context?) : PlaylistTransfer {
+     private val initial = readCookie()
++    internal var ownerId: String? = null
++        private set
+     private val stillSame = { NeteaseSessionStore.containsMusicU(initial) && readCookie() == initial }
+     override fun current() = stillSame()
+     private fun cookie() = initial.also { check(current()) { "网易云账号已变更，请刷新" } }
+@@ -25,11 +27,12 @@
+         return requireNotNull(id.value.toLongOrNull()?.takeIf { it > 0L })
+     }
+     private fun NeteasePlaylistSummary.summary() = MusicPlaylistSummary(
+-        MusicResourceId(MusicSource.Netease, id.toString()), name, coverUrl, creatorName, trackCount = trackCount,
++        MusicResourceId(MusicSource.Netease, id.toString()), name, coverUrl, creatorName, description = description, trackCount = trackCount,
+     )
+ 
+     override suspend fun playlists(): List<MusicPlaylistSummary> {
+         val profile = search.accountProfile(cookie())
++        ownerId = profile.userId.toString()
+         cookie()
+         return library.userPlaylistsBlocking(profile.userId).map { it.summary() }.also { cookie() }
+     }
+@@ -38,7 +41,11 @@
+         return library.playlistDetail(key(playlist.id)).songs.map { song ->
+             MusicTrack(MusicResourceId(MusicSource.Netease, song.id.toString()), song.name,
+                 song.artists.split(" / ").filter(String::isNotBlank).map { MusicArtistRef(name = it) },
+-                durationMs = song.durationMs.takeIf { it > 0 })
++                album = song.album.takeIf { it.isNotBlank() }?.let { MusicAlbumRef(
++                    id = song.albumId?.let { aid -> MusicResourceId(MusicSource.Netease, aid.toString()) },
++                    name = it, artworkUrl = song.artworkUrl) },
++                artworkUrl = song.artworkUrl, durationMs = song.durationMs.takeIf { it > 0 },
++                providerMetadata = ProviderTrackMetadata.Netease(song.id))
+         }.also { cookie() }
+     }
+     override suspend fun createDestination(title: String): MusicPlaylistSummary {
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/PlaylistMigration.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/PlaylistMigration.kt
+@@ -4,6 +4,7 @@
+ import com.lladlam.melox.core.music.model.MusicPlaylistSummary
+ import com.lladlam.melox.core.music.model.MusicResourceId
+ import com.lladlam.melox.core.music.model.MusicTrack
++import com.lladlam.melox.core.music.model.MusicSource
+ import com.lladlam.melox.core.music.model.SourceId
+ import com.lladlam.melox.core.music.model.TrackAvailability
+ import kotlinx.coroutines.CancellationException
+@@ -16,6 +17,43 @@
+ internal class PlaylistMigration(context: Context, private val registry: MusicProviderRegistry) {
+     private val app = context.applicationContext
+     private val accounts = ProviderAccountManager(app)
++    /** A picker is valid only for the provider and account that supplied its rows. */
++    class Picker(val rows: List<MusicPlaylistSummary>, val saveLocal: (suspend (MusicPlaylistSummary) -> Int)?)
++
++    suspend fun picker(source: SourceId): Picker = withContext(Dispatchers.IO) {
++        val platform = source.builtIn
++        if (platform == null || platform !in setOf(MusicSource.Netease, MusicSource.QQMusic, MusicSource.Kugou, MusicSource.Kuwo)) {
++            return@withContext Picker(playlists(source), null)
++        }
++        val provider = registry.require(source)
++        val transfer = (provider as? PlaylistTransferCapability)?.bindTransfer()
++            as? com.lladlam.melox.core.provider.netease.NeteasePlaylistTransfer
++        val before = accounts.state(platform)
++        fun current(): Boolean = registry[source] === provider && before.loggedIn &&
++            accounts.state(platform) == before && transfer?.current() != false
++        check(current()) { "请重新登录后刷新" }
++        val rows = (transfer?.playlists() ?: playlists(source)).distinctBy { it.id }
++        check(current() && rows.all { it.id.sourceId == source })
++        val owner = (transfer?.ownerId ?: before.accountId)?.takeIf { it.isNotBlank() }
++            ?: return@withContext Picker(rows, null)
++        Picker(rows) { selected ->
++            withContext(Dispatchers.IO) {
++                check(current() && rows.any { it === selected })
++                val songs = transfer?.tracks(selected) ?: readImportPages(selected, ::current) { page ->
++                    (provider as PlaylistCapability).playlistDetail(selected, page, PageSize)
++                }
++                check(songs.isNotEmpty() || selected.trackCount == 0) { "歌单读取不完整" }
++                if (transfer != null && selected.trackCount != null) check(selected.trackCount == songs.size)
++                val job = currentCoroutineContext()
++                ImportedPlaylists.save(app, owner, selected, songs) {
++                    job.ensureActive()
++                    check(current()) { "账号已变更，请刷新后重试" }
++                }
++                songs.size
++            }
++        }
++    }
++
+     data class Source(val id: SourceId, val name: String, val signedIn: Boolean)
+     data class Result(
+         val playlist: String,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
+@@ -58,6 +58,7 @@
+     }
+     var menuOpen by remember { mutableStateOf(false) }
+     var playlists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
++    var picker by remember { mutableStateOf<PlaylistMigration.Picker?>(null) }
+     var selectedPlaylists by remember { mutableStateOf<Set<MusicResourceId>>(emptySet()) }
+     var selectedTargets by remember { mutableStateOf<Set<SourceId>>(emptySet()) }
+     var loadFailed by remember { mutableStateOf(false) }
+@@ -70,14 +71,17 @@
+     val running = task != null
+     val availableTargets = targets.filter { it.signedIn && it.id in selectedTargets }
+ 
+-    LaunchedEffect(source, refresh) {
++    LaunchedEffect(source, refresh, providerGeneration) {
+         val id = source ?: return@LaunchedEffect
++        picker = null
+         loading = true
+         loadFailed = false
+         playlists = emptyList()
+         selectedPlaylists = emptySet()
+         try {
+-            playlists = migration.playlists(id).distinctBy { it.id }
++            val loaded = migration.picker(id)
++            picker = loaded
++            playlists = loaded.rows.distinctBy { it.id }
+         } catch (cancelled: CancellationException) {
+             throw cancelled
+         } catch (_: Exception) {
+@@ -113,6 +117,7 @@
+                             enabled = option.signedIn,
+                             onClick = {
+                                 if (source != option.id) {
++                                    picker = null
+                                     source = option.id
+                                     results = emptyList()
+                                     stopped = false
+@@ -199,7 +204,39 @@
+                     MeloXTaskProgress(if (total > 0) results.size.toFloat() / total else null)
+                 } else {
+                     if (stopped) Text(stringResource(R.string.playlist_migration_stopped))
+-                    MeloXGlassButton(
++                    val saveLocal = picker?.saveLocal
++                    if (saveLocal != null && availableTargets.isEmpty()) {
++                        Text("只保存到本机音乐库，退出账号后仍可查看。再次导入会更新同一份歌单。",
++                            style = MaterialTheme.typography.bodyMedium)
++                        MeloXGlassButton(
++                            onClick = {
++                                val selection = playlists.filter { it.id in selectedPlaylists }
++                                results = emptyList()
++                                stopped = false
++                                total = selection.size
++                                task = scope.launch(start = CoroutineStart.UNDISPATCHED) {
++                                    try {
++                                        for (row in selection) {
++                                            val copied = try {
++                                                saveLocal(row)
++                                            } catch (cancelled: CancellationException) {
++                                                throw cancelled
++                                            } catch (_: Exception) {
++                                                null
++                                            }
++                                            results = results + PlaylistMigration.Result(row.title, "本机音乐库",
++                                                copied ?: 0, 0, failed = copied == null)
++                                            if (copied != null) selectedPlaylists = selectedPlaylists - row.id
++                                        }
++                                    } finally {
++                                        task = null
++                                    }
++                                }
++                            },
++                            enabled = selectedPlaylists.isNotEmpty(),
++                            style = MeloXGlassButtonStyle.BorderedProminent,
++                        ) { Text("导入本机音乐库") }
++                    } else MeloXGlassButton(
+                         onClick = {
+                             val origin = source ?: return@MeloXGlassButton
+                             val selection = playlists.filter { it.id in selectedPlaylists }
