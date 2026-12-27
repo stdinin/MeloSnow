@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
 
 /** LX mobile musicSearch adapters. Never supply playback or library session clients here. */
 internal class LxSongSearch(client: OkHttpClient, private val platform: String) {
-    private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES)
+    private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false)
         .callTimeout(12, TimeUnit.SECONDS).build()
 
     suspend fun search(query: String, page: Int, size: Int, parse: (JSONObject) -> MusicTrack?): MusicPage<MusicTrack> =

@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 
 /** Public LX kw catalog. Keep account-bound collections in KuwoPlaylistClient. */
 internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObject) -> MusicTrack?) {
-    private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).callTimeout(12, TimeUnit.SECONDS).build()
+    private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false).callTimeout(12, TimeUnit.SECONDS).build()
 
     private suspend fun read(url: HttpUrl): JSONObject = runInterruptible(Dispatchers.IO) {
         http.newCall(Request.Builder().url(url).build()).execute().use {
@@ -48,7 +48,8 @@ internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObjec
 
     suspend fun playlist(row: MusicPlaylistSummary, page: Int, size: Int): MusicPlaylistDetail {
         require(row.id.sourceId.builtIn == MusicSource.Kuwo && row.privateLibraryScope == null)
-        require(row.id.value.startsWith(KW_PUBLIC))
+        require(row.id.value.startsWith(KW_PUBLIC) && row.privateCollectionId == null &&
+            row.playlistWriteScope == null && row.isEditable != true)
         val pid = kwPlaylistId(row.id.value) { node ->
             val url = "https://qukudata.kuwo.cn/q.k?op=query&cont=ninfo&pn=0&rn=1&fmt=json&src=mbox&level=2"
                 .toHttpUrl().newBuilder().addQueryParameter("node", node).build()

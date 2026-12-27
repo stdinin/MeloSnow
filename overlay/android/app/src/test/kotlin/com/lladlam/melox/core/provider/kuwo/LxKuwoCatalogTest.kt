@@ -65,4 +65,16 @@ class LxKuwoCatalogTest {
         assertEquals("lx-kw-playlist:42", catalog.home(1).recommendedPlaylists.single().id.value)
         assertEquals(1, calls)
     }
+    @Test fun rejectAccountRowsBeforeAnyGuestRequest() {
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { error("unexpected guest request") }.build()
+        val client = LxKuwoCatalog(http) { null }
+        val row = MusicPlaylistSummary(MusicResourceId(MusicSource.Kuwo, KW_PUBLIC + "8"), "A")
+        for (privateRow in listOf(row.copy(privateCollectionId = "8"), row.copy(playlistWriteScope = "grant"),
+            row.copy(privateLibraryScope = "user"), row.copy(isEditable = true))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                kotlinx.coroutines.runBlocking { client.playlist(privateRow, 1, 30) }
+            }
+        }
+        assertFalse(com.lladlam.melox.core.provider.qqmusic.qqGuestClient(http).followSslRedirects)
+    }
 }

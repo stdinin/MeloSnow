@@ -232,7 +232,7 @@ internal class LxQqCatalog(
 }
 
 internal fun qqGuestClient(client: OkHttpClient) = client.newBuilder()
-    .cookieJar(CookieJar.NO_COOKIES).callTimeout(12, TimeUnit.SECONDS).build()
+    .cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false).callTimeout(12, TimeUnit.SECONDS).build()
 
 internal fun qqPublicTransport(client: OkHttpClient): (JSONObject) -> JSONObject {
     val http = qqGuestClient(client)
