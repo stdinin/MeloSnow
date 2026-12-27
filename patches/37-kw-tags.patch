@@ -1,0 +1,20 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
+@@ -42,6 +42,7 @@
+     httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+ ) : MusicProvider,
+     SearchCapability,
++    com.lladlam.melox.core.music.provider.PlaylistCategoryReader,
+     com.lladlam.melox.core.music.provider.RankingCatalogCapability,
+     com.lladlam.melox.core.music.provider.ArtistCapability,
+     com.lladlam.melox.core.music.provider.HomeFeedCapability,
+@@ -67,6 +68,9 @@
+ 
+     private val appContext = context.applicationContext
+     private val api = KuwoApiClient(httpClient, appContext, MediaStreamDurationProbe(context, httpClient).let { probe -> { url, headers -> probe.durationMs(url, headers) } })
++    override suspend fun categories() = lxCatalog.tags()
++    override suspend fun categoryPlaylists(id: Long) = lxCatalog.byTag(id)
++
+     private val lxCatalog = LxKuwoCatalog(httpClient, api::parseSearchTrack)
+     override suspend fun artistDetail(artist: com.lladlam.melox.core.music.model.MusicArtistSummary, page: Int, pageSize: Int) =
+         lxCatalog.artist(artist, page, pageSize)

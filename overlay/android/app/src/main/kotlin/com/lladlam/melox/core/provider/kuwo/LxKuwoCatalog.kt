@@ -17,12 +17,38 @@ import java.util.concurrent.TimeUnit
 internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObject) -> MusicTrack?) {
     private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false).callTimeout(12, TimeUnit.SECONDS).build()
 
-    private suspend fun read(url: HttpUrl): JSONObject = runInterruptible(Dispatchers.IO) {
+    private suspend fun raw(url: HttpUrl): String = runInterruptible(Dispatchers.IO) {
         http.newCall(Request.Builder().url(url).build()).execute().use {
             if (!it.isSuccessful) throw IOException("LX kw HTTP " + it.code)
             val value = it.body.string().trimStart()
-            JSONObject(if (value.startsWith("{'")) KuwoJsonNormalizer.normalize(value) else value)
+            if (value.startsWith("{'")) KuwoJsonNormalizer.normalize(value) else value
         }
+    }
+
+    private suspend fun read(url: HttpUrl) = JSONObject(raw(url))
+
+    suspend fun tags(): Map<String, Long> = kwTags(read(
+        "https://wapi.kuwo.cn/api/pc/classify/playlist/getTagList?cmd=rcm_keyword_playlist&user=0&prod=kwplayer_pc_9.0.5.0&vipver=9.0.5.0&source=kwplayer_pc_9.0.5.0&loginUid=0&loginSid=0&appUid=76039576".toHttpUrl()
+    ))
+
+    suspend fun byTag(id: Long): List<MusicPlaylistSummary> {
+        require(id != 0L && id != Long.MIN_VALUE)
+        val rows = if (id > 0) {
+            read("https://wapi.kuwo.cn/api/pc/classify/playlist/getTagPlayList?loginUid=0&loginSid=0&appUid=76039576&pn=1&rn=30&id=$id".toHttpUrl())
+                .getJSONObject("data").getJSONArray("data")
+        } else {
+            val groups = org.json.JSONArray(raw("https://mobileinterfaces.kuwo.cn/er.s?type=get_pc_qz_data&f=web&prod=pc&id=${-id}".toHttpUrl()))
+            val entries = org.json.JSONArray()
+            for (i in 0 until groups.length()) {
+                val group = groups.optJSONObject(i)?.optJSONArray("list") ?: continue
+                for (j in 0 until group.length()) {
+                    val row = group.optJSONObject(j) ?: continue
+                    if (row.optString("type") in setOf("list", "songlist")) entries.put(row)
+                }
+            }
+            entries
+        }
+        return kwPlaylistPage(rows, 1, 30, -1L).items.distinctBy { it.id }.take(30)
     }
 
     suspend fun search(kind: String, query: String, page: Int, size: Int): JSONObject {
@@ -212,4 +238,22 @@ internal fun kwCharts(page: Int, size: Int): MusicPage<MusicRankingSummary> {
     require(page > 0 && size in 1..200)
     val start = ((page - 1L) * size).coerceAtMost(kwBoards.size.toLong()).toInt()
     return MusicPage(kwBoards.drop(start).take(size), page, size, kwBoards.size.toLong())
+}
+
+// The selector has one Long key. Negative keys distinguish digest 43 from 10000.
+internal fun kwTags(body: JSONObject): Map<String, Long> = buildMap {
+    val groups = body.getJSONArray("data")
+    for (i in 0 until groups.length()) {
+        val rows = groups.optJSONObject(i)?.optJSONArray("data") ?: continue
+        for (j in 0 until rows.length()) {
+            val row = rows.optJSONObject(j) ?: continue
+            val id = row.optLong("id", 0L).takeIf { it > 0L } ?: continue
+            val name = row.optString("name").trim()
+            if (name.isBlank() || name == "排行榜" || name == "推荐歌单" || name in this) continue
+            when (row.optInt("digest")) {
+                10000 -> put(name, id)
+                43 -> put(name, -id)
+            }
+        }
+    }
 }

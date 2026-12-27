@@ -7,6 +7,12 @@ import org.junit.Test
 import okhttp3.ResponseBody.Companion.toResponseBody
 
 class LxKuwoCatalogTest {
+    @Test fun tagKindsHaveSeparateIdentitiesAndDoNotShadowBuiltins() {
+        val body = JSONObject("""{"data":[{"data":[{"name":"A","digest":"10000","id":1},
+            {"name":"B","digest":43,"id":1},{"name":"排行榜","digest":43,"id":2},
+            {"name":"A","digest":43,"id":3},{"name":"C","digest":4,"id":5}]}]}""")
+        assertEquals(mapOf("A" to 1L, "B" to -1L), kwTags(body))
+    }
     @Test fun albumPageUsesZeroBasedOffsetAndKeepsSource() {
         val url = kwWindow("https://search.kuwo.cn/r.s", 3, 25).build()
         assertEquals("2", url.queryParameter("pn"))
