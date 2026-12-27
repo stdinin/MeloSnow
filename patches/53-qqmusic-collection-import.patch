@@ -1,0 +1,37 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
+@@ -230,6 +230,12 @@
+     private fun matchesGrant(expected: QQMusicSession, fields: Map<String, String>) =
+         expected.isLoggedIn && fields["uin"] == expected.uin && fields["qm_keyst"] == expected.musicKey
+ 
++    internal suspend fun importCollections(owner: String): com.lladlam.melox.core.music.provider.LinkedCollections? {
++        val expected = sessionProvider()
++        if (accountAt(expected) != owner) return null
++        return LinkedPluginLibrary.collections(context, source, { matchesGrant(expected, it) }) { accountAt(expected) }
++    }
++
+     override suspend fun accountSummary(): MusicAccountSummary? {
+         val expected = sessionProvider()
+         val linked = LinkedPluginLibrary.account(context, source, { matchesGrant(expected, it) }) { accountAt(expected) }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/PlaylistMigration.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/PlaylistMigration.kt
+@@ -47,13 +47,17 @@
+         val pending = ImportedPlaylists.pending(app, source, owner, rows)
+         check(current())
+         val imports = linkedMapOf<String, suspend () -> Int>()
+-        val library = provider as? LibraryCollectionCapability
++        val linked = when (provider) {
++            is com.lladlam.melox.core.provider.qqmusic.QQMusicProvider -> provider.importCollections(owner)
++            else -> null
++        }
++        val library = linked ?: (provider as? LibraryCollectionCapability)
+         suspend fun saveCards(kind: String, read: suspend (Int) -> com.lladlam.melox.core.music.model.MusicPage<SavedCard>) =
+             withContext(Dispatchers.IO) {
+                 val job = currentCoroutineContext()
+                 fun guard() {
+                     job.ensureActive()
+-                    check(current()) { "账号已变更，请刷新" }
++                    check(current() && linked?.current?.invoke() != false) { "账号已变更，请刷新" }
+                 }
+                 val cards = ImportedCollections.collect(source, ::guard, read)
+                 ImportedCollections.save(app, source, owner, kind, cards, ::guard)
