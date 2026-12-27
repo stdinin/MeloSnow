@@ -114,4 +114,14 @@ class LxQqCatalogTest {
         assertTrue(home.recommendedPlaylists.isEmpty())
         assertTrue(home.rankings.isEmpty())
     }
+
+    @Test fun nestedMidKeepsLyricIdAndMediaIdSeparate() {
+        val row = JSONObject("""{"mid":{"song":"original"},"id":88,"file":{"media_mid":"media"}}""")
+        val track = requireNotNull(parser.parseTrack(row))
+        val info = track.providerMetadata as ProviderTrackMetadata.QQMusic
+        assertEquals("original", track.id.value)
+        assertEquals("original", info.songMid)
+        assertEquals("media", info.mediaMid)
+        assertEquals(88L, info.numericSongId)
+    }
 }

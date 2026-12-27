@@ -1,0 +1,62 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
+@@ -2,8 +2,6 @@
+ 
+ import android.content.Context
+ import com.lladlam.melox.core.music.provider.LinkedPluginLibrary
+-import com.lladlam.melox.core.lyrics.withoutPlaceholderLyrics
+-
+ import com.lladlam.melox.core.lyrics.LyricsDocument
+ import com.lladlam.melox.core.lyrics.withoutPlaceholderLyrics
+ import com.lladlam.melox.core.music.model.AudioQualityTier
+@@ -90,10 +88,10 @@
+         sessionProvider = sessionProvider,
+         httpClient = authenticatedClient,
+     )
+-    private val richLyrics = QQMusicRichLyricsClient(
+-        sessionProvider = sessionProvider,
+-        httpClient = authenticatedClient,
+-    )
++    private val publicHttp = qqGuestClient(httpClient)
++    private val anonymous = { QQMusicSession("", "", "") }
++    private val richLyrics = QQMusicRichLyricsClient(anonymous, publicHttp)
++    private val plainLyrics = QQMusicApiClient(anonymous, publicHttp)
+     private val playback = QQMusicPlaybackVkeyClient(
+         sessionProvider = sessionProvider,
+         httpClient = authenticatedClient,
+@@ -139,9 +137,10 @@
+     override suspend fun lyrics(track: MusicTrack): LyricsDocument {
+         val rich = runCatching { richLyrics.lyrics(track) }
+             .onFailure {
++                if (it is kotlinx.coroutines.CancellationException) throw it
+                 android.util.Log.w("MeloXLyricsAuto", "QQ QRC unavailable mid=${track.id.value}: ${it.message}")
+             }.getOrNull()
+-            ?: return api.lyrics(track).withoutPlaceholderLyrics()
++            ?: return plainLyrics.lyrics(track).withoutPlaceholderLyrics()
+         val needsTranslation = rich.lines.none { !it.translation.isNullOrBlank() }
+         val needsRomanization = rich.lines.none { !it.romanization.isNullOrBlank() }
+         if (!needsTranslation && !needsRomanization) return rich
+@@ -153,7 +152,9 @@
+         // field is empty. The ordinary lyric endpoint can still contain the
+         // translation. Keep the QRC syllable timeline and only fill missing
+         // annotations from the line-timed response.
+-        val fallback = runCatching { api.lyrics(track) }.getOrNull() ?: return rich
++        val fallback = runCatching { plainLyrics.lyrics(track) }
++            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
++            .getOrNull() ?: return rich
+         return mergeFallbackAnnotations(rich, fallback)
+     }
+ 
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicCatalogClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicCatalogClient.kt
+@@ -358,8 +358,9 @@
+     }
+ 
+     internal fun parseTrack(item: JSONObject, assumePlayable: Boolean = false): MusicTrack? {
+-        val songMid = firstString(item, "mid", "songmid", "songMid")
++        val songMid = (item.opt("mid") as? String).orEmpty()
+             .ifBlank { item.optJSONObject("mid")?.optString("song").orEmpty() }
++            .ifBlank { firstString(item, "songmid", "songMid") }
+         if (songMid.isBlank()) return null
+         val title = firstString(item, "name", "title", "songname").ifBlank { "未知歌曲" }
+         val singers = item.optJSONArray("singer") ?: item.optJSONArray("singers") ?: JSONArray()
