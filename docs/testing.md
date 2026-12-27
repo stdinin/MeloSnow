@@ -1,6 +1,15 @@
 # MeloSnow 验证记录 · 2026-12-27
 
-## 本轮集成
+## P1、P2、P3 集成验证
+
+[代码 ad9f109](https://github.com/stdinin/MeloSnow/commit/ad9f1092a656ddbe474abbbfd11757d5e52cc72f) · [构建 #66](https://github.com/stdinin/MeloSnow/actions/runs/52122618796)
+
+- testDebugUnitTest 与 assembleDebug 均成功。347 份 JUnit XML 共 1635 项，1630 项通过，5 项跳过，失败和错误为 0。跳过的测试类为 JapaneseG2pGoldenTest、PackagedLoginTest、PluginManagerTest、QQMusicRichLyricsIntegrationTest、BsPatchTest。
+- 咪咕目录、公开歌词、收藏导入、收藏分页、录音匹配、播放策略及统一收藏合并均有离线回归用例。未用真实账号、音源脚本和 Android 设备完成端到端验证。
+- GitHub 构建归档的 SHA-256 与下载文件一致，归档与内部 APK 通过 ZIP 完整性检查。arm64 调试包为 69122867 字节，SHA-256 为 `26e5bcd6df50190c49fcce7c5fb4f2a0683aa62e659c7d4b46939289dfcf8985`。
+- 从 APK v2 签名块中读取的签名证书与 16d860f 调试包不同。同包名不能直接覆盖安装，卸载会丢失本机数据。尚未配置固定签名。
+
+## 先前集成
 
 | 代码 | 构建 | 通过 | 跳过 | 失败或错误 |
 | --- | --- | ---: | ---: | ---: |
