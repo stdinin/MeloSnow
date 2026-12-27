@@ -1,0 +1,59 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -5,6 +5,7 @@
+ import com.lladlam.melox.core.music.model.AudioQualityTier
+ import com.lladlam.melox.core.music.model.MusicSource
+ import com.lladlam.melox.core.music.model.MusicTrack
++import com.lladlam.melox.core.music.model.TrackAvailability
+ import com.lladlam.melox.core.provider.lxuser.LxUserRuntime
+ import com.lladlam.melox.core.provider.lxuser.LxUserScript
+ import com.lladlam.melox.core.provider.lxuser.LxUserSourceStore
+@@ -284,14 +285,7 @@
+                     }
+                 }
+             }.getOrNull().orEmpty()
+-            val match = results
+-                .filter { isSafeLxPlaybackMatch(target.title, target.artistText, target.durationMs, it) }
+-                .maxByOrNull { candidate ->
+-                    val distance = kotlin.math.abs(
+-                        (candidate.durationMs ?: 0L) - (target.durationMs ?: candidate.durationMs ?: 0L),
+-                    )
+-                    -distance
+-                }
++            val match = lxRecordingMatch(source, target, results)
+             if (match != null) return match
+         }
+         return null
+@@ -339,6 +333,32 @@
+     val base = normalizeLxText(title.replace(versionPattern, ""))
+     val label = normalizeLxText(title).removePrefix(base)
+     return LxTitleIdentity(base, version, label)
++}
++
++private fun recordingCode(value: String?): String? = value?.trim()?.uppercase(Locale.ROOT)
++    ?.replace("-", "")?.takeIf { it.matches(Regex("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")) }
++
++/** Rank only eligible versions. Never reuse a different provider's identifier. */
++internal fun lxRecordingMatch(source: MusicSource, target: MusicTrack, rows: List<MusicTrack>): MusicTrack? {
++    val code = recordingCode(target.isrc)
++    val artist = normalizeLxText(target.artists.firstOrNull()?.name.orEmpty())
++    val album = normalizeLxText(target.album?.name.orEmpty())
++    val duration = target.durationMs?.takeIf { it > 0 }
++    return rows.asSequence().filter { row ->
++        if (row.id.sourceId.builtIn != source ||
++            row.availability != TrackAvailability.Playable && row.availability != TrackAvailability.Unknown) return@filter false
++        val other = recordingCode(row.isrc)
++        if (code != null && other != null && code != other) return@filter false
++        val sameCredit = artist.isNotBlank() && artist != "未知歌手" &&
++            row.artists.any { normalizeLxText(it.name) == artist }
++        if (!sameCredit && (code == null || code != other)) return@filter false
++        isSafeLxPlaybackMatch(target.title, target.artistText, duration, row)
++    }.minWithOrNull(compareByDescending<MusicTrack> { code != null && recordingCode(it.isrc) == code }
++        .thenByDescending { album.isNotBlank() && normalizeLxText(it.album?.name.orEmpty()) == album }
++        .thenBy { row ->
++            val length = row.durationMs?.takeIf { it > 0 }
++            if (duration == null || length == null) Long.MAX_VALUE else kotlin.math.abs(duration - length)
++        })
+ }
+ 
+ /** Playback-safe cross-provider match: title/version/artist first, duration last. */
