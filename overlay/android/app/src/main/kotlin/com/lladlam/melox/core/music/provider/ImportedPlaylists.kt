@@ -26,6 +26,13 @@ internal object ImportedPlaylists {
         return prefix + digest.joinToString("") { "%02x".format(it) }
     }
 
+    internal fun existingIds(owner: String, rows: List<MusicPlaylistSummary>, stored: Set<String>) =
+        rows.filter { key(owner, it.id) in stored }.map { it.id }.toSet()
+
+    @Synchronized
+    fun existingIds(app: Context, owner: String, rows: List<MusicPlaylistSummary>) =
+        existingIds(owner, rows, directory(app).list().orEmpty().toSet())
+
     private fun directory(app: Context) = File(app.noBackupFilesDir, "imported-playlists")
     private fun file(app: Context, key: String) = AtomicFile(File(directory(app), key))
 

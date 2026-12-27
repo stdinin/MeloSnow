@@ -1,0 +1,57 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/PlaylistMigration.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/PlaylistMigration.kt
+@@ -21,6 +21,7 @@
+     class Picker(
+         val rows: List<MusicPlaylistSummary>,
+         val saveLocal: (suspend (MusicPlaylistSummary) -> Int)?,
++        val imported: Set<MusicResourceId> = emptySet(),
+         val collections: Map<String, suspend () -> Int> = emptyMap(),
+         val pending: Set<MusicResourceId> = emptySet(),
+         val checkpoint: suspend (Set<MusicResourceId>) -> Unit = {},
+@@ -79,7 +80,7 @@
+                 }
+             }
+         }
+-        Picker(rows, collections = imports, saveLocal = { selected ->
++        Picker(rows, imported = ImportedPlaylists.existingIds(app, owner, rows), collections = imports, saveLocal = { selected ->
+             withContext(Dispatchers.IO) {
+                 check(current() && rows.any { it === selected })
+                 val songs = transfer?.tracks(selected) ?: readImportPages(selected, ::current) { page ->
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
+@@ -58,6 +58,7 @@
+     }
+     var menuOpen by remember { mutableStateOf(false) }
+     var playlists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
++    var imported by remember(source) { mutableStateOf<Set<MusicResourceId>>(emptySet()) }
+     var unfinished by remember(source) { mutableStateOf<Set<MusicResourceId>>(emptySet()) }
+     var collectionMessage by remember(source, refresh) { mutableStateOf<String?>(null) }
+     var checkpointFailed by remember(source) { mutableStateOf(false) }
+@@ -84,6 +85,7 @@
+         try {
+             val loaded = migration.picker(id)
+             picker = loaded
++            imported = loaded.imported
+             unfinished = loaded.pending
+             checkpointFailed = false
+             playlists = loaded.rows.distinctBy { it.id }
+@@ -235,6 +237,11 @@
+                     val localPicker = picker
+                     val saveLocal = localPicker?.saveLocal
+                     if (localPicker != null && saveLocal != null && availableTargets.isEmpty()) {
++                        if (imported.isNotEmpty() && selectedPlaylists != imported && selectedTargets.isEmpty()) {
++                            MeloXGlassButton(onClick = { selectedPlaylists = imported }) {
++                                Text("选中已导入的 ${imported.size} 个歌单")
++                            }
++                        }
+                         if (checkpointFailed) Text("未能保存导入进度，请刷新后重试。")
+                         if (unfinished.isNotEmpty() && unfinished != selectedPlaylists) {
+                             MeloXGlassButton(onClick = { selectedPlaylists = unfinished }) {
+@@ -266,6 +273,7 @@
+                                             results = results + PlaylistMigration.Result(row.title, "本机音乐库",
+                                                 copied ?: 0, 0, failed = copied == null)
+                                             if (copied != null) {
++                                                imported = imported + row.id
+                                                 remaining = remaining - row.id
+                                                 selectedPlaylists = remaining
+                                                 unfinished = remaining

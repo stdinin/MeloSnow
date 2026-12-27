@@ -79,4 +79,12 @@ class ImportedPlaylistsTest {
         assertTrue(ImportedPlaylists.selectPending(rows, "b", saved).isEmpty())
         assertTrue(ImportedPlaylists.selectPending(emptyList(), "a", saved).isEmpty())
     }
+
+    @Test fun refreshOnlyMatchesVisibleRowsOnSamePlatformAndAccount() {
+        val rows = listOf(row, row.copy(id = id("second")),
+            row.copy(id = MusicResourceId(MusicSource.Kugou, row.id.value)))
+        val keys = setOf(ImportedPlaylists.key("user", row.id), ImportedPlaylists.key("old", id("second")))
+        assertEquals(setOf(row.id), ImportedPlaylists.existingIds("user", rows, keys))
+        assertTrue(ImportedPlaylists.existingIds("other", rows, keys).isEmpty())
+    }
 }
