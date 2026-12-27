@@ -109,4 +109,32 @@ class ImportedPlaylistsTest {
         }
         assertEquals(1, checks)
     }
+    @Test fun endlessDistinctPagesAreRejectedAtTheImportLimit() {
+        var calls = 0
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                readImportPages(row, { true }) { page ->
+                    calls++
+                    // Fail promptly on the old implementation, not after exhausting memory.
+                    require(page <= 500) { "unexpected unbounded request" }
+                    MusicPlaylistDetail(row, listOf(track.copy(id = id(page.toString()))), hasMore = true)
+                }
+            }
+        }
+        assertEquals(500, calls)
+    }
+
+    @Test fun terminalPageAtLimitIsAcceptedAndNegativeTotalRejected() = runBlocking {
+        val result = readImportPages(row, { true }) { page ->
+            MusicPlaylistDetail(row, listOf(track.copy(id = id(page.toString()))),
+                total = 500L, hasMore = page < 500)
+        }
+        assertEquals(500, result.size)
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { readImportPages(row, { true }) {
+                MusicPlaylistDetail(row, emptyList(), total = -1L, hasMore = false)
+            } }
+        }
+        Unit
+    }
 }

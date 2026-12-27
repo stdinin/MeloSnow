@@ -163,23 +163,28 @@ internal suspend fun readImportPages(row: MusicPlaylistSummary, current: () -> B
     val seen = hashSetOf<List<MusicResourceId>>()
     var total: Long? = null
     val listedCount = row.trackCount?.takeIf { it >= 0 }?.toLong()
-    var page = 1
-    while (true) {
+    // Bound even distinct, endlessly populated pages from a broken provider.
+    for (page in 1..500) {
         currentCoroutineContext().ensureActive()
         check(current())
-        val part = load(page++)
+        val part = load(page)
         currentCoroutineContext().ensureActive()
         check(current() && part.summary.id == row.id)
-        part.total?.let { check(total == null || total == it); total = it }
+        part.total?.let { count ->
+            check(count >= 0 && (total == null || total == count)) { "歌单曲目数量不一致，请重试" }
+            total = count
+        }
         val ids = part.tracks.map { it.id }
         check(ids.all { it.sourceId == row.id.sourceId })
         check(ids.isEmpty() || seen.add(ids)) { "歌单分页重复，请重试" }
         tracks += part.tracks
         val more = part.hasMore ?: ((total ?: listedCount)?.let { tracks.size.toLong() < it } ?: (ids.size == 50))
-        if (!more) break
+        if (!more) {
+            val expected = total ?: listedCount
+            check(expected == null || expected == tracks.size.toLong()) { "歌单尚未完整加载" }
+            return tracks
+        }
         check(ids.isNotEmpty()) { "歌单分页中断，请重试" }
     }
-    val expected = total ?: listedCount
-    check(expected == null || expected == tracks.size.toLong()) { "歌单尚未完整加载" }
-    return tracks
+    error("歌单页数超出本机导入上限")
 }
