@@ -1,0 +1,25 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
+@@ -150,6 +150,12 @@
+     private fun accountAt(expected: KugouSession): String? = expected.userId.toString()
+         .takeIf { expected.isLoggedIn && sessionProvider() == expected }
+ 
++    internal suspend fun importCollections(owner: String): com.lladlam.melox.core.music.provider.LinkedCollections? {
++        val expected = sessionProvider()
++        if (accountAt(expected) != owner) return null
++        return LinkedPluginLibrary.collections(context, source, { KugouLinkedIdentity.matchesKugouGrant(source, expected, it) }) { accountAt(expected) }
++    }
++
+     override suspend fun accountSummary(): MusicAccountSummary? {
+         val expected = sessionProvider()
+         if (!expected.isLoggedIn) return null
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/PlaylistMigration.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/PlaylistMigration.kt
+@@ -48,6 +48,7 @@
+         check(current())
+         val imports = linkedMapOf<String, suspend () -> Int>()
+         val linked = when (provider) {
++            is com.lladlam.melox.core.provider.kugou.KugouProvider -> provider.importCollections(owner)
+             is com.lladlam.melox.core.provider.kuwo.KuwoProvider -> provider.importCollections(owner)
+             is com.lladlam.melox.core.provider.qqmusic.QQMusicProvider -> provider.importCollections(owner)
+             else -> null
