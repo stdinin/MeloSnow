@@ -1,0 +1,352 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -3,4 +3,5 @@
+ import com.whl.quickjs.android.QuickJSLoader
+ import com.whl.quickjs.wrapper.JSCallFunction
++import com.whl.quickjs.wrapper.JSArray
+ import com.whl.quickjs.wrapper.JSFunction
+ import com.whl.quickjs.wrapper.JSObject
+@@ -11,4 +12,6 @@
+ import java.security.KeyFactory
+ import java.security.MessageDigest
++import java.security.SecureRandom
++import java.util.Base64
+ import java.security.spec.X509EncodedKeySpec
+ import java.util.concurrent.ConcurrentHashMap
+@@ -21,6 +24,4 @@
+ import java.util.concurrent.atomic.AtomicReference
+ import javax.crypto.Cipher
+-import javax.crypto.spec.IvParameterSpec
+-import javax.crypto.spec.SecretKeySpec
+ import okhttp3.Call
+ import okhttp3.MediaType.Companion.toMediaType
+@@ -78,5 +79,5 @@
+     private val runtimeThread = LxRuntimeThread()
+     private lateinit var context: QuickJSContext
+-    private val requestHandlers = mutableListOf<JSFunction>()
++    private var requestHandler: JSFunction? = null
+     private val recordedEvents = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Any?>>()
+     private var initedSent = false
+@@ -85,4 +86,6 @@
+     private val sourceActions = mutableMapOf<String, Set<String>>()
+     private val activeCalls = ConcurrentHashMap<Int, Call>()
++    // Requests count as initialization work even before an HTTP worker starts them.
++    private val pendingHttpRequests = ConcurrentHashMap.newKeySet<Int>()
+     private var nextCallId = 1
+     private val timers = ConcurrentHashMap<Int, Pair<Long, JSCallFunction>>()
+@@ -136,5 +139,5 @@
+         drainScriptInitialization()
+         loaded = true
+-        Log.d(TAG, "load done name=${info.name.orEmpty()} handlers=${requestHandlers.size} qualities=${sourceQualities}")
++        Log.d(TAG, "load done name=${info.name.orEmpty()} handler=${requestHandler != null} inited=$initedSent qualities=${sourceQualities}")
+         return info
+     }
+@@ -168,5 +171,5 @@
+
+         val requestArg = createJsObject(mapOf("source" to source, "action" to action, "info" to info))
+-        val handler = requestHandlers.firstOrNull()
++        val handler = requestHandler
+         if (handler != null && sourceActions.isNotEmpty() && action !in sourceActions[source].orEmpty()) {
+             throw IllegalStateException("LX source $source does not declare $action")
+@@ -242,5 +245,5 @@
+
+     private fun rejectPromise(message: String): Any? =
+-        context.evaluate("Promise.reject(new Error(${JSONObject.quote(message)})))")
++        context.evaluate("Promise.reject(new Error(${JSONObject.quote(message)}))")
+
+     private fun installGlobals() {
+@@ -300,6 +303,8 @@
+             val handler = args.getOrNull(1) as? JSFunction
+             if (event != "request") return@JSCallFunction rejectPromise("The event is not supported: $event")
+-            if (handler != null) requestHandlers.add(handler)
+-            Log.d(TAG, "event on name=$event registered=${handler != null} total=${requestHandlers.size}")
++            if (handler == null) return@JSCallFunction rejectPromise("Expected a request handler")
++            // LX stores a single handler per event: a new registration replaces the old one.
++            requestHandler = handler
++            Log.d(TAG, "event on name=$event registered=true")
+             resolvePromise()
+         })
+@@ -343,4 +348,5 @@
+         context.globalObject.setProperty("lx", lx)
+
++        installBinaryInterop()
+         lockdownSandbox()
+     }
+@@ -404,4 +410,58 @@
+     }
+
++    /**
++     * QuickJS wrapper 3.2.3 converts byte[] to ArrayBuffer, not Uint8Array.
++     * LX exposes Uint8Array/Buffer-like values; transfer typed views through a
++     * bounded copy (respecting byteOffset/byteLength) before invoking JNI.
++     */
++    private fun installBinaryInterop() {
++        context.evaluate(
++            """
++            (function(lx) {
++              const ByteArray = Uint8Array
++              const isView = ArrayBuffer.isView
++              const toNative = value => {
++                if (isView(value)) return value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength)
++                if (Array.isArray(value)) return ByteArray.from(value).buffer
++                return value
++              }
++              const toBytes = value => new ByteArray(value)
++              const { crypto, buffer } = lx.utils
++              const { randomBytes, aesEncrypt, rsaEncrypt } = crypto
++              const { from, bufToString } = buffer
++              crypto.randomBytes = size => toBytes(randomBytes(size))
++              crypto.aesEncrypt = (data, mode, key, iv) => toBytes(aesEncrypt(toNative(data), mode, toNative(key), toNative(iv)))
++              crypto.rsaEncrypt = (data, key) => toBytes(rsaEncrypt(toNative(data), key))
++              buffer.from = (value, encoding) => toBytes(from(toNative(value), encoding))
++              buffer.bufToString = (value, encoding) => {
++                const result = bufToString(toNative(value), encoding)
++                return encoding === 'binary' ? toBytes(result) : result
++              }
++
++              const request = lx.request
++              lx.request = (url, options, callback) => {
++                const opts = Object.assign({}, options)
++                if (isView(opts.body)) opts.body = toNative(opts.body)
++                if (opts.formData) {
++                  opts.formData = Object.assign({}, opts.formData)
++                  for (const key of Object.keys(opts.formData)) {
++                    if (isView(opts.formData[key])) opts.formData[key] = toNative(opts.formData[key])
++                  }
++                }
++                if (typeof callback !== 'function') return request(url, opts, callback)
++                return request(url, opts, (err, response, body) => {
++                  if (body instanceof ArrayBuffer) {
++                    body = toBytes(body)
++                    if (response) response.body = body
++                  }
++                  return callback(err, response, body)
++                })
++              }
++            })(globalThis.lx)
++            """.trimIndent(),
++            "lx-binary-interop.js",
++        )
++    }
++
+     private fun createUtils(): JSObject {
+         val utils = context.createNewJSObject()
+@@ -416,47 +476,26 @@
+         crypto.setProperty("randomBytes", JSCallFunction { args ->
+             val size = (args.firstOrNull() as? Number)?.toInt()?.coerceIn(0, 65_536) ?: 0
+-            jsBytes(ByteArray(size) { (Math.random() * 256).toInt().toByte() })
++            ByteArray(size).also(random::nextBytes)
+         })
+         crypto.setProperty("aesEncrypt", JSCallFunction { args ->
+-            val data = android.util.Base64.decode(lxBase64(args.getOrNull(0)), android.util.Base64.DEFAULT)
+-            val mode = args.getOrNull(1)?.toString().orEmpty()
+-            val key = android.util.Base64.decode(lxBase64(args.getOrNull(2)), android.util.Base64.DEFAULT)
+-            val iv = android.util.Base64.decode(lxBase64(args.getOrNull(3)), android.util.Base64.DEFAULT)
+-            // LX only accepts these two modes and throws for anything else.
+-            val transformation = when (mode) {
+-                "aes-128-cbc" -> "AES/CBC/PKCS7Padding"
+-                "aes-128-ecb" -> "AES/ECB/NoPadding"
+-                else -> throw IllegalArgumentException("Unsupported AES mode: $mode")
+-            }
+-            val cbc = transformation.contains("CBC")
+-            val encrypted = Cipher.getInstance(transformation).apply {
+-                if (cbc) {
+-                    val paddedIv = ByteArray(16)
+-                    iv.copyInto(paddedIv, endIndex = minOf(iv.size, 16))
+-                    init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(paddedIv))
+-                } else {
+-                    init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"))
+-                }
+-            }.doFinal(data)
+-            jsBytes(android.util.Base64.decode(
+-                android.util.Base64.encodeToString(encrypted, android.util.Base64.NO_WRAP),
+-                android.util.Base64.DEFAULT,
+-            ))
++            lxEncryptAes(
++                bytes(args.getOrNull(0)),
++                args.getOrNull(1)?.toString().orEmpty(),
++                bytes(args.getOrNull(2)),
++                bytes(args.getOrNull(3)),
++            )
+         })
+         crypto.setProperty("rsaEncrypt", JSCallFunction { args ->
+-            val data = android.util.Base64.decode(lxBase64(args.getOrNull(0)), android.util.Base64.DEFAULT)
++            val data = bytes(args.getOrNull(0))
+             val keyText = args.getOrNull(1)?.toString()
+                 ?.replace("-----BEGIN PUBLIC KEY-----", "")
+                 ?.replace("-----END PUBLIC KEY-----", "")
+                 .orEmpty()
+-            val keyBytes = android.util.Base64.decode(keyText.trim(), android.util.Base64.DEFAULT)
++            val keyBytes = Base64.getMimeDecoder().decode(keyText.trim())
+             val key = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(keyBytes))
+             val encrypted = Cipher.getInstance("RSA/ECB/NoPadding")
+                 .apply { init(Cipher.ENCRYPT_MODE, key) }
+                 .doFinal(data)
+-            jsBytes(android.util.Base64.decode(
+-                android.util.Base64.encodeToString(encrypted, android.util.Base64.NO_WRAP),
+-                android.util.Base64.DEFAULT,
+-            ))
++            encrypted
+         })
+         utils.setProperty("crypto", crypto)
+@@ -464,5 +503,5 @@
+         val buffer = context.createNewJSObject()
+         buffer.setProperty("from", JSCallFunction { args ->
+-            jsBytes(bytes(args.getOrNull(0), args.getOrNull(1)?.toString()))
++            bytes(args.getOrNull(0), args.getOrNull(1)?.toString())
+         })
+         buffer.setProperty("bufToString", JSCallFunction { args ->
+@@ -470,6 +509,6 @@
+             when (args.getOrNull(1)?.toString()) {
+                 "hex" -> data.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+-                "base64" -> lxBase64(data)
+-                "binary" -> jsBytes(data)
++                "base64" -> lxEncodeBase64(data)
++                "binary" -> data
+                 else -> data.toString(Charsets.UTF_8)
+             }
+@@ -507,4 +546,5 @@
+                 form != null -> "application/x-www-form-urlencoded"
+                 formData != null -> "multipart/form-data"
++                bodyValue is ByteArray -> "application/octet-stream"
+                 else -> "application/json"
+             }
+@@ -514,4 +554,5 @@
+             "form=${form != null} formData=${formData != null} binary=$binary body=${bodyValue != null} timeoutMs=$timeoutMs")
+
++        pendingHttpRequests.add(callId)
+         httpPool.execute {
+             var call: Call? = null
+@@ -545,8 +586,11 @@
+                             }
+                         }.build()
++                        bodyValue is ByteArray -> bodyValue.toRequestBody(
++                            contentType.substringBefore(";").ifBlank { "application/octet-stream" }.toMediaType(),
++                        )
+                         contentType.startsWith("application/json", ignoreCase = true) && bodyValue != null ->
+                             (if (bodyValue is String) bodyValue else JSONObject(bodyValue.asHostMap()).toString())
+                                 .toRequestBody("application/json".toMediaType())
+-                        bodyValue is ByteArray || bodyValue is List<*> || bodyValue is QuickJSObject ->
++                        bodyValue is List<*> || bodyValue is QuickJSObject ->
+                             bytes(bodyValue).toRequestBody(
+                                 contentType.substringBefore(";").ifBlank { "application/octet-stream" }.toMediaType(),
+@@ -569,5 +613,5 @@
+                     if (call.isCanceled()) return@execute
+                     val rawBytes = response.body.bytes()
+-                    val parsedBody: Any? = if (binary) jsBytes(rawBytes) else parseResponseBody(rawBytes.toString(Charsets.UTF_8))
++                    val parsedBody: Any? = if (binary) rawBytes else parseResponseBody(rawBytes.toString(Charsets.UTF_8))
+                     Log.i(
+                         TAG,
+@@ -593,5 +637,7 @@
+                 enqueueHttpResponse(HttpResponse(callback, error.message ?: "request failed", null, null))
+             } finally {
+-                activeCalls.remove(callId, call)
++                call?.let { activeCalls.remove(callId, it) }
++                pendingHttpRequests.remove(callId)
++                synchronized(drainSignal) { drainSignal.notifyAll() }
+             }
+         }
+@@ -619,5 +665,9 @@
+                 response.callback.call(error, null, null)
+             } else {
+-                val resultObj = response.result?.let { createJsObject(it) }
++                val binary = response.body as? ByteArray
++                val resultObj = response.result?.let { createJsObject(if (binary == null) it else it - "body") }
++                // createJsObject uses JSON for objects: attach binary data through
++                // its supported JNI byte[] setter instead of stringifying the array.
++                if (binary != null) resultObj?.setProperty("body", binary)
+                 val bodyObj = response.body?.let { toJsValue(it) }
+                 response.callback.call(null, resultObj, bodyObj)
+@@ -735,15 +785,22 @@
+
+     private fun drainScriptInitialization() {
+-        repeat(600) { iteration ->
++        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ACTION_TIMEOUT_MS)
++        while (System.nanoTime() < deadline) {
+             check(!closed.get()) { "LX runtime is closed" }
+             dispatchTimers()
+             processPendingHttpResponses()
+             runCatching { context.evaluate("void 0") }
+-            if (requestHandlers.isNotEmpty()) return
++            // Listener registration may precede the asynchronous inited handshake.
++            if (initedSent && requestHandler != null) return
++            val hasPendingWork = pendingHttpRequests.isNotEmpty() ||
++                pendingHttpResponses.isNotEmpty() || timers.isNotEmpty()
++            // Keep legacy scripts that do not send inited compatible once all
++            // asynchronous work has drained. Do not wait forever for idle scripts.
++            if (!hasPendingWork) return
+             synchronized(drainSignal) {
+-                if (requestHandlers.isEmpty() && pendingHttpResponses.isEmpty()) drainSignal.wait(5)
+-            }
+-            if (iteration >= 20 && pendingHttpResponses.isEmpty() && timers.isEmpty()) Thread.sleep(5)
+-        }
++                if (pendingHttpResponses.isEmpty()) drainSignal.wait(5)
++            }
++        }
++        Log.w(TAG, "LX script initialization deadline reached inited=$initedSent")
+     }
+
+@@ -794,4 +851,5 @@
+         }
+         is List<*> -> "array:${value.size}"
++        is ByteArray -> "bytes:${value.size}"
+         is String -> "text:${value.length}"
+         null -> "null"
+@@ -822,24 +880,10 @@
+     }
+
+-    /**
+-     * Matches LX's native Base64 bridge: strings are UTF-8 encoded, while byte
+-     * arrays are first decoded as Latin-1 text and then re-encoded as UTF-8.
+-     */
+-    private fun lxBase64(value: Any?): String {
+-        val text = when (value) {
+-            is String -> value
+-            else -> String(bytes(value).map { (it.toInt() and 0xff).toByte() }.toByteArray(), Charsets.ISO_8859_1)
+-        }
+-        return android.util.Base64.encodeToString(text.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+-    }
+-
+-    private fun jsBytes(data: ByteArray): List<Int> = data.map { it.toInt() and 0xff }
+-
+     private fun bytes(value: Any?, encoding: String? = null): ByteArray = when (value) {
+         is ByteArray -> value
+-        is QuickJSObject -> value.toArray().mapNotNull { (it as? Number)?.toByte() }.toByteArray()
++        is JSArray -> value.toArray().mapNotNull { (it as? Number)?.toByte() }.toByteArray()
+         is List<*> -> value.mapNotNull { (it as? Number)?.toByte() }.toByteArray()
+         is String -> when (encoding?.lowercase()) {
+-            "base64" -> android.util.Base64.decode(value, android.util.Base64.DEFAULT)
++            "base64" -> Base64.getMimeDecoder().decode(value)
+             "hex" -> value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+             else -> value.toByteArray(Charsets.UTF_8)
+@@ -852,4 +896,5 @@
+             activeCalls.values.forEach { it.cancel() }
+             activeCalls.clear()
++            pendingHttpRequests.clear()
+             synchronized(drainSignal) { drainSignal.notifyAll() }
+             runtimeThread.close {
+@@ -864,4 +909,5 @@
+         private val sessions = ConcurrentHashMap<String, LxUserRuntime>()
+         private val sessionLock = Any()
++        private val random = SecureRandom()
+         private val httpPool = Executors.newFixedThreadPool(4) { runnable ->
+             Thread(runnable, "melox-lx-http").apply { isDaemon = true }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserSourceStore.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserSourceStore.kt
+@@ -112,10 +112,13 @@
+         }
+         val hasMetadata = decoded.contains("@name") && decoded.contains("@version")
+-        val hasRuntimeMarker = decoded.contains("globalThis") && (
+-            decoded.contains("lx") || decoded.contains("musicUrl") || decoded.contains("apiUrl")
+-        )
++        // Valid scripts can bind lx directly or export a legacy musicUrl handler,
++        // without ever spelling globalThis. This is recognition only, not authorization.
++        val hasRuntimeMarker = LxIdentifier.containsMatchIn(decoded) ||
++            MusicApiIdentifier.containsMatchIn(decoded)
+         return hasMetadata && hasRuntimeMarker
+     }
+
++    private val LxIdentifier = Regex("\\blx\\b")
++    private val MusicApiIdentifier = Regex("\\b(?:musicUrl|apiUrl)\\b")
+     private val EscapedUnicode = Regex("\\\\u([0-9a-fA-F]{4})")
+ }

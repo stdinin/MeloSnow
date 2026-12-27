@@ -69,3 +69,7 @@ LxMiguCatalogTest 增加两项合成响应测试，覆盖封面正常化、缺�
 ### LX musicInfo 合成数据回归
 
 新增 LxNativeMusicInfoTest 两项用例，覆盖原生标识与封装标识分离、合唱歌手、咪咕音质和歌词地址参数。补丁应用及差异检查通过。未运行第三方脚本或请求真实媒体；实际 JVM 与 APK 构建结果以关联 Android 工作流为准。
+
+### LX 运行环境与双语歌词回归
+
+新增纯 JVM 加密/Base64、脚本识别、双语歌词合成用例与 Android 设备 JNI 互操作用例。补丁应用和差异检查通过；通过 Node 的 ArrayBuffer 模拟回调检查字节桥、高位字节、切片及二进制回调，但该模拟不等同 QuickJS/JNI 真机验证。Android JVM/APK 构建结果以关联 Android 工作流为准，设备用例仍待执行。未加载实际第三方脚本或音乐。

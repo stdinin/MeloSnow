@@ -1,0 +1,49 @@
+package com.lladlam.melox.core.provider.lxuser
+
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Exercises wrapper-android JNI on a device with synthetic script and interceptor-only HTTP. */
+class LxNativeRuntimeInteropTest {
+    @Test fun waitsForInitedThenUsesReplacementHandlerAndTypedBuffers() {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Thread.sleep(100)
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(byteArrayOf(0, 128.toByte(), 255.toByte()).toResponseBody()).build()
+        }.build()
+        LxUserRuntime(client).use { runtime ->
+            runtime.load(LxUserScript("""
+                lx.on("request", () => ({ marker: "old" }))
+                lx.request("https://example.invalid/fixture", { binary: true }, (error, response, body) => {
+                  if (error) throw error
+                  const buf = lx.utils.buffer.from("AH+A/w==", "base64")
+                  const key = lx.utils.buffer.from("00112233445566778899aabbccddeeff", "hex")
+                  const cipher = lx.utils.crypto.aesEncrypt(buf.subarray(1, 3), "aes-128-ecb", key, "")
+                  lx.on("request", () => ({
+                    marker: "new",
+                    body: lx.utils.buffer.bufToString(body, "hex"),
+                    responseBody: lx.utils.buffer.bufToString(response.body, "hex"),
+                    buffer: lx.utils.buffer.bufToString(buf, "base64"),
+                    view: lx.utils.buffer.bufToString(buf.subarray(1, 3), "hex"),
+                    cipherLength: cipher.length,
+                    randomLength: lx.utils.crypto.randomBytes(4).length,
+                  }))
+                  lx.send("inited", { sources: { kw: { type: "music", actions: ["lyric"], qualitys: ["128k"] } } })
+                })
+            """.trimIndent()))
+            assertEquals(listOf("inited"), runtime.sentEvents().map { it.first })
+            val result = runtime.callAction("lyric", mapOf("source" to "kw")) as Map<*, *>
+            assertEquals("new", result["marker"])
+            assertEquals("0080ff", result["body"])
+            assertEquals("0080ff", result["responseBody"])
+            assertEquals("AH+A/w==", result["buffer"])
+            assertEquals("7f80", result["view"])
+            assertEquals(16, (result["cipherLength"] as Number).toInt())
+            assertEquals(4, (result["randomLength"] as Number).toInt())
+        }
+    }
+}

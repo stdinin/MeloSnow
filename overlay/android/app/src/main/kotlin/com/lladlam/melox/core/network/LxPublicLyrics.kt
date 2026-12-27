@@ -68,16 +68,37 @@ internal class LxPublicLyrics(client: OkHttpClient) {
 internal fun kwLyricLines(body: JSONObject): LyricsDocument {
     val rows = body.optJSONObject("data")?.optJSONArray("lrclist") ?: return LyricsDocument(emptyList())
     val lines = sortedMapOf<Long, MutableList<String>>()
+    var chronological = true
+    var lastTime = -1L
     for (i in 0 until rows.length()) {
         val row = rows.optJSONObject(i) ?: continue
         val seconds = row.optDouble("time", Double.NaN)
         if (seconds !in 0.0..86400.0) continue
         val text = row.optString("lineLyric").replace('\n', ' ').replace('\r', ' ').trim()
         if (text.isEmpty() || row.isNull("lineLyric")) continue
-        val group = lines.getOrPut(Math.round(seconds * 1000)) { mutableListOf() }
+        val time = Math.round(seconds * 1000)
+        if (time < lastTime) chronological = false
+        lastTime = time
+        val group = lines.getOrPut(time) { mutableListOf() }
         if (text !in group) group.add(text)
     }
-    fun render(index: Int) = lines.mapNotNull { (time, cells) ->
+
+    val groups = lines.entries.toList()
+    // LX's older Kuwo lrclist format timestamps the translation of one line
+    // at the NEXT line's start. In a complete bilingual sequence the first
+    // and last groups are singletons and intervening groups hold translation
+    // followed by original. Do not apply this to irregular/same-time lyrics.
+    val translatedAtNextStart = chronological && groups.size >= 3 &&
+        groups.first().value.size == 1 && groups.last().value.size == 1 &&
+        groups.subList(1, groups.lastIndex).all { it.value.size == 2 }
+    val aligned = if (translatedAtNextStart) {
+        groups.dropLast(1).mapIndexed { index, (time, cells) ->
+            time to listOf(cells.last(), groups[index + 1].value.first())
+        }
+    } else {
+        groups.map { (time, cells) -> time to cells }
+    }
+    fun render(index: Int) = aligned.mapNotNull { (time, cells) ->
         cells.getOrNull(index)?.let {
             String.format(Locale.ROOT, "[%02d:%02d.%03d]%s", time / 60000, time / 1000 % 60, time % 1000, it)
         }

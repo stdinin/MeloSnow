@@ -49,3 +49,7 @@
 ### LX 脚本的 musicInfo 元数据
 
 由平台原生标识构造 songmid，保留 QQ 的 mediaMid、数字歌曲 ID 及酷狗文件 hash、专辑曲目 ID。对咪咕提供已获得的版权 ID、音质大小和歌词地址字段；合唱歌手按 LX 习惯以顿号连接，仅影响脚本参数，不改变 UI。未知音质大小仍为 null，不声称可播放。
+
+### LX 运行环境与酷我双语歌词
+
+脚本字节参数使用 QuickJS 支持的 ArrayBuffer 桥接，包装为 LX 预期的 Uint8Array。修复高位字节 Base64 和重复注册监听器；初始化等待在途工作和 inited，兼容无握手的旧脚本且有截止时间。AES ECB 使用 PKCS5Padding，符合 LX Desktop 默认填充和本项目要求（LX Mobile 参考实现仍使用 NoPadding）。酷我双语时间轴兼容后一行时间戳布局，同时保留普通同时间戳原译文。
