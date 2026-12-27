@@ -16,6 +16,8 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+internal const val LX_SONG_RESPONSE_LIMIT = 8 * 1024 * 1024
+
 /** LX mobile musicSearch adapters. Never supply playback or library session clients here. */
 internal class LxSongSearch(client: OkHttpClient, private val platform: String) {
     private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false)
@@ -29,7 +31,7 @@ internal class LxSongSearch(client: OkHttpClient, private val platform: String) 
             if (term.isEmpty()) return@runInterruptible MusicPage<MusicTrack>(emptyList(), index, limit, 0L)
             fun readOnce(): JSONObject = http.newCall(lxSearchRequest(platform, term, index, limit)).execute().use {
                 if (!it.isSuccessful) throw IOException("LX $platform HTTP " + it.code)
-                if (platform == "kw") kwDecodeResponse(it.body) else JSONObject(it.body.string())
+                if (platform == "kw") kwDecodeResponse(it.body) else JSONObject(it.body.byteStream().readBoundedBytes(LX_SONG_RESPONSE_LIMIT).toString(Charsets.UTF_8))
             }
             val response = when (platform) {
                 "kw" -> kwSearchResult(::readOnce)

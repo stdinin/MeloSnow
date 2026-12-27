@@ -27,6 +27,8 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal const val LX_TIP_RESPONSE_LIMIT = 1024 * 1024
+
 internal data class LxTipSearchTarget(
     val platform: String,
     val query: String,
@@ -66,7 +68,7 @@ internal class LxTipSearch(client: OkHttpClient) {
                 try {
                     val body = response.use { res ->
                         if (!res.isSuccessful) throw IOException("LX tipSearch HTTP ${res.code}")
-                        res.body.bytes().toString(Charsets.UTF_8)
+                        res.body.byteStream().readBoundedBytes(LX_TIP_RESPONSE_LIMIT).toString(Charsets.UTF_8)
                     }
                     if (cont.isActive) cont.resume(body)
                 } catch (error: Exception) {
