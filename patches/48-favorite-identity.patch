@@ -1,0 +1,71 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/FavoriteImportMerge.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/FavoriteImportMerge.kt
+@@ -2,6 +2,7 @@
+ 
+ import com.lladlam.melox.core.music.model.MusicTrack
+ import kotlin.math.abs
++import com.lladlam.melox.core.music.model.lxRecordingCode
+ 
+ /**
+  * Imports can spend time on remote libraries. Keep the local order, source, likes and removals
+@@ -20,7 +21,16 @@
+     val additions = imported.filterNot { track ->
+         track.id in currentIds || track.id in removedIds || currentIndex.contains(track) || removedIndex.contains(track)
+     }
+-    return current + TrackAggregation.aggregate(additions).mapNotNull { it.recommendation?.track }
++    // Split conflicting recordings only in the favorites merge; do not change public search groups.
++    val groups = TrackAggregation.aggregate(additions.distinctBy { it.id })
++    return current + groups.flatMap { group ->
++        val candidates = group.candidates.map { it.track }
++        val codes = candidates.mapNotNull { lxRecordingCode(it.isrc) }.distinct()
++        if (codes.size < 2) listOfNotNull(group.recommendation?.track)
++        else candidates.groupBy { lxRecordingCode(it.isrc) }.values.flatMap { subset ->
++            TrackAggregation.aggregate(subset).mapNotNull { it.recommendation?.track }
++        }
++    }
+ }
+ 
+ /** Index only narrows candidates; duration matching retains the existing favorite semantics. */
+@@ -30,8 +40,16 @@
+     fun contains(track: MusicTrack): Boolean {
+         val duration = track.durationMs?.takeIf { it > 0L }
+         return byKey[TrackAggregation.keyOf(track)].orEmpty().any { candidate ->
++            if (favoriteRecordingConflict(track, candidate)) return@any false
+             val candidateDuration = candidate.durationMs?.takeIf { it > 0L }
+             duration == null || candidateDuration == null || abs(duration - candidateDuration) <= 10_000L
+         }
+     }
+ }
++
++internal fun favoriteRecordingConflict(left: MusicTrack, right: MusicTrack): Boolean {
++    if (left.id == right.id) return false
++    val first = lxRecordingCode(left.isrc) ?: return false
++    val second = lxRecordingCode(right.isrc) ?: return false
++    return first != second
++}
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/MeloXUnifiedFavorites.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/MeloXUnifiedFavorites.kt
+@@ -183,6 +183,7 @@
+     }
+ 
+     private fun sameSong(left: MusicTrack, right: MusicTrack): Boolean {
++        if (favoriteRecordingConflict(left, right)) return false
+         if (TrackAggregation.keyOf(left) != TrackAggregation.keyOf(right)) return false
+         val leftDuration = left.durationMs?.takeIf { it > 0L }
+         val rightDuration = right.durationMs?.takeIf { it > 0L }
+--- a/android/app/src/test/kotlin/com/lladlam/melox/core/music/FavoriteImportMergeTest.kt
++++ b/android/app/src/test/kotlin/com/lladlam/melox/core/music/FavoriteImportMergeTest.kt
+@@ -33,4 +33,13 @@
+         val importedAlias = track("2", original.title)
+         assertEquals(listOf(original), mergeImportedFavorites(listOf(original), listOf(original), listOf(importedAlias)))
+     }
++
++    @Test fun distinctIsrcsSurviveSameTitleAndDurationAcrossProviders() {
++        val first = track("1", "Demo", MusicSource.Kuwo).copy(isrc = "USABC2212345")
++        val other = track("2", "Demo", MusicSource.QQMusic).copy(isrc = "USABC2212346")
++        val alias = track("3", "Demo", MusicSource.Kugou).copy(isrc = "US-ABC-22-12345")
++        assertEquals(listOf(first, other), mergeImportedFavorites(listOf(first), listOf(first), listOf(alias, other)))
++        assertEquals(setOf(first, other), mergeImportedFavorites(emptyList(), emptyList(), listOf(first, other)).toSet())
++        assertEquals(listOf(other), mergeImportedFavorites(listOf(first), emptyList(), listOf(alias, other)))
++    }
+ }
