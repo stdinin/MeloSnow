@@ -53,6 +53,7 @@ internal fun kgCollectionUrl(kind: String, id: MusicResourceId, page: Int, size:
     val key = requireNotNull(id.value.toLongOrNull()?.takeIf { it > 0L }).toString()
     val base = when (kind) {
         "rank" -> "https://mobilecdnbj.kugou.com/api/v3/rank/song?version=9108&ranktype=1&plat=0&area_code=1&with_res_tag=0&show_portrait_mv=1"
+        "album" -> "https://mobiles.kugou.com/api/v3/album/song?version=9108&plat=0&area_code=0&with_res_tag=0"
         else -> throw IllegalArgumentException(kind)
     }
     return base.toHttpUrl().newBuilder().addQueryParameter(kind + "id", key)

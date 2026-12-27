@@ -20,4 +20,11 @@ class LxKugouCatalogTest {
             kgCollectionUrl("rank", MusicResourceId(MusicSource.QQMusic, "23"), 2, 30)
         }
     }
+    @Test fun albumUsesItsOwnIdentifier() {
+        val url = kgCollectionUrl("album", id, 3, 50)
+        assertEquals("23", url.queryParameter("albumid"))
+        assertEquals("3", url.queryParameter("page"))
+        assertEquals("50", url.queryParameter("pagesize"))
+        assertNull(url.queryParameter("rankid"))
+    }
 }

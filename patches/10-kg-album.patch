@@ -1,0 +1,13 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
+@@ -232,7 +232,9 @@
+         page: Int,
+         pageSize: Int,
+     ): MusicAlbumDetail =
+-        guestCatalog.albumDetail(album, page, pageSize) ?: catalog.albumDetail(album, page, pageSize)
++        lxCatalog.tracks("album", album.id, page, pageSize).let { result ->
++            MusicAlbumDetail(album, result.items, result.total, result.hasMore)
++        }
+ 
+     override suspend fun artistDetail(
+         artist: MusicArtistSummary,
