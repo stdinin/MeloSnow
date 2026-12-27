@@ -1,0 +1,20 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
+@@ -79,7 +79,7 @@
+         lxCatalog.album(album, page, pageSize)
+ 
+     private val playlists = KuwoPlaylistClient(sessionProvider, httpClient)
+-    private val lyricsClient = KuwoLyricsClient(httpClient)
++    private val lyricsClient = com.lladlam.melox.core.network.LxPublicLyrics(httpClient)
+ 
+     // The search endpoint is public, independently of the old login and the private library pin.
+     private val guestSearch = ReviewedGuestCatalog(appContext, legacySearch, { Unit },
+@@ -121,7 +121,7 @@
+         quality: AudioQualityTier,
+     ): PlaybackResolution = api.resolvePlayback(track, quality)
+ 
+-    override suspend fun lyrics(track: MusicTrack): LyricsDocument = lyricsClient.lyrics(track)
++    override suspend fun lyrics(track: MusicTrack): LyricsDocument = lyricsClient.kuwo(track)
+ 
+     override suspend fun accountProfile(): ProviderAccountProfile? =
+         accountSummary()?.let { ProviderAccountProfile(it.id, it.displayName, it.avatarUrl) }
