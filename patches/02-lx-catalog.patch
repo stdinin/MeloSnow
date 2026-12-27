@@ -53,11 +53,10 @@
                          artworkUrl = artwork,
                          durationMs = neteaseSearchDurationMs(song),
                          bestQuality = quality?.first,
-@@ -238,58 +220,7 @@
-         ensureArtwork(listOf(song)).firstOrNull() ?: song
+@@ -239,21 +221,10 @@
  
      suspend fun lyrics(songId: Long): LyricsDocument = withContext(Dispatchers.IO) {
--        val primary = try {
+         val primary = try {
 -            parseLyrics(
 -                eapi(
 -                    uri = "/api/song/lyric/v1",
@@ -73,46 +72,13 @@
 -                        .put("yrv", 0),
 -                ),
 -            ).withoutPlaceholderLyrics()
--        } catch (error: CancellationException) {
--            throw error
--        } catch (error: Exception) {
--            null
--        }
--        if (primary != null && primary.lines.isNotEmpty()) return@withContext primary
--
--        // Account/client-specific responses can report "instrumental" for songs
--        // whose public lyric endpoint still has LRC. Do not forward account cookies.
--        try {
--            val url = okhttp3.HttpUrl.Builder()
--                .scheme("https")
--                .host("music.163.com")
--                .addPathSegments("api/song/lyric")
--                .addQueryParameter("id", songId.toString())
--                .apply {
--                    listOf("lv", "tv", "rv", "kv", "yv", "ytv", "yrv").forEach {
--                        addQueryParameter(it, "-1")
--                    }
--                }
--                .build()
--            val request = Request.Builder().url(url)
--                .header("User-Agent", "Mozilla/5.0")
--                .header("Referer", "https://music.163.com/")
--                .build()
--            httpClient.newCall(request).execute().use { response ->
--                if (!response.isSuccessful) throw IOException("网易云公开歌词请求失败：HTTP ${response.code}")
--                val body = JSONObject(response.body.string())
--                if (body.optInt("code") != 200) throw IOException("网易云公开歌词错误码 ${body.optInt("code")}")
--                parseLyrics(body).withoutPlaceholderLyrics()
--            }
--        } catch (error: CancellationException) {
--            throw error
--        } catch (error: Exception) {
--            primary ?: throw error
--        }
-+        parseLyrics(lxWy.lyric(songId)).withoutPlaceholderLyrics()
-     }
- 
-     private fun parseLyrics(response: JSONObject): LyricsDocument {
++            // Direct account callers keep their original first-party session.
++            // The public provider constructs a guest client and never forwards library credentials.
++            val catalog = if (cookieProvider().isEmpty()) lxWy else LxWyCatalog { path, args -> eapi(path, args) }
++            parseLyrics(catalog.lyric(songId)).withoutPlaceholderLyrics()
+         } catch (error: CancellationException) {
+             throw error
+         } catch (error: Exception) {
 --- a/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseUniversalSearchClient.kt
 +++ b/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseUniversalSearchClient.kt
 @@ -129,15 +129,20 @@
@@ -238,7 +204,7 @@
                          artworkUrl = song.artworkUrl,
                          durationMs = song.durationMs.takeIf { it > 0L },
                          availability = TrackAvailability.Playable,
-@@ -106,7 +100,7 @@
+@@ -106,13 +100,13 @@
                          bestQuality = song.bestQuality,
                          bestBitrate = song.bestBitrate,
                      )
@@ -247,3 +213,10 @@
              }
          }
      }
+ 
+     override suspend fun lyrics(track: MusicTrack): LyricsDocument =
+-        searchClient.lyrics(track.requireNeteaseId())
++        NeteaseSearchClient(httpClient).lyrics(track.requireNeteaseId())
+ 
+     override suspend fun favoriteTracks(): List<MusicTrack> = withFavorites { tracks() }
+ 
