@@ -1,0 +1,189 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseSearchClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseSearchClient.kt
+@@ -94,20 +94,25 @@
+         limit: Int,
+     ): MusicPage<SearchSong> = withContext(Dispatchers.IO) {
+         val safePage = page.coerceAtLeast(1)
+-        // The catalog route answers up to 50 rows and the song result list has
+-        // no paging UI, so a single page has to cover a screenful of versions
+-        // without paying for the long tail of covers and instrumentals.
+         val size = limit.coerceIn(1, 30)
+         val query = normalizeNeteaseSongQuery(keywords)
+         if (query.isEmpty()) return@withContext MusicPage(emptyList(), safePage, size, 0)
+
+         val result = lxWy.search(query, 1, safePage, size)
++        parseLxSongPage(result, safePage, size)
++    }
++
++    internal fun parseLxSongPage(result: JSONObject, page: Int, size: Int): MusicPage<SearchSong> {
+         val songs = result.optJSONArray("songs") ?: JSONArray()
+-        val items = lxSongs(songs)
+-        val total = result.optLong("songCount", result.optLong("totalCount", -1L)).takeIf { it >= 0L }
+-        val hasMoreByCount = total?.let { safePage.toLong() * size < it } ?: (songs.length() >= size)
++        val items = lxSongs(songs, result.optJSONArray("privileges"))
++        // LX asks for total only on page one. Later responses may use zero to
++        // mean "not calculated", rather than "no songs".
++        val total = listOf("songCount", "totalCount")
++            .map { result.optLong(it, -1L) }
++            .firstOrNull { it > 0L || (it == 0L && page == 1 && songs.length() == 0) }
++        val hasMoreByCount = total?.let { page.toLong() * size < it } ?: (songs.length() >= size)
+         val hasMore = songs.length() > 0 && result.optBoolean("hasMore", hasMoreByCount)
+-        MusicPage(items, safePage, size, total, hasMore)
++        return MusicPage(items, page, size, total, hasMore)
+     }
+
+     /**
+@@ -115,7 +120,15 @@
+      * `l`). Some accounts/responses omit all of them, so no hint is better
+      * than claiming a tier the item may not actually have.
+      */
+-    internal fun lxSongs(songs: JSONArray): List<SearchSong> = buildList {
++    internal fun lxSongs(songs: JSONArray, privileges: JSONArray? = null): List<SearchSong> {
++        val privilegesById = buildMap<Long, JSONObject> {
++            if (privileges != null) for (index in 0 until privileges.length()) {
++                val entry = privileges.optJSONObject(index) ?: continue
++                val id = entry.optLong("id", -1L)
++                if (id > 0L) put(id, entry)
++            }
++        }
++        return buildList<SearchSong> {
+             for (index in 0 until songs.length()) {
+                 val song = songs.optJSONObject(index) ?: continue
+                 val id = song.optLong("id", -1L)
+@@ -127,22 +140,21 @@
+                 val artists = buildList {
+                     for (artistIndex in 0 until artistsArray.length()) {
+                         artistsArray.optJSONObject(artistIndex)
+-                            ?.optString("name")
+-                            ?.takeIf(String::isNotBlank)
++                            ?.lxNeteaseText("name")
+                             ?.let(::add)
+                     }
+                 }.joinToString(" / ")
+
+                 val albumObject = song.optJSONObject("al")
+                     ?: song.optJSONObject("album")
+-                val album = albumObject?.optString("name").orEmpty()
++                val album = albumObject?.lxNeteaseText("name").orEmpty()
+                 val artwork = artworkFromAlbum(albumObject)
+
+-                val quality = neteaseSearchQuality(song)
++                val quality = neteaseSearchQuality(song, privilegesById[id])
+                 add(
+                     SearchSong(
+                         id = id,
+-                        name = song.optString("name", "未知歌曲"),
++                        name = song.lxNeteaseText("name") ?: "未知歌曲",
+                         artists = artists.ifBlank { "未知歌手" },
+                         album = album,
+                         albumId = albumObject?.optLong("id")?.takeIf { it > 0 },
+@@ -154,9 +166,10 @@
+                     ),
+                 )
+             }
+-        }
+-
+-    private fun neteaseSearchQuality(song: JSONObject): Pair<AudioQualityTier, Int?>? {
++        }.distinctBy { it.id }
++    }
++
++    private fun neteaseSearchQuality(song: JSONObject, privilege: JSONObject?): Pair<AudioQualityTier, Int?>? {
+         val tiers = listOf(
+             "hr" to AudioQualityTier.HiResolution,
+             "sq" to AudioQualityTier.Lossless,
+@@ -169,8 +182,10 @@
+             val bitrate = value.optInt("br", value.optInt("bitrate", 0)).takeIf { it > 0 }
+             if (bitrate != null) return tier to bitrate
+         }
+-        val embedded = song.optJSONObject("quality") ?: return null
+-        val bitrate = embedded.optInt("br", embedded.optInt("bitrate", 0)).takeIf { it > 0 }
++        val embedded = song.optJSONObject("quality")
++        val bitrate = embedded?.let { it.optInt("br", it.optInt("bitrate", 0)) }?.takeIf { it > 0 }
++            ?: song.optJSONObject("privilege")?.optInt("maxbr", 0)?.takeIf { it > 0 }
++            ?: privilege?.optInt("maxbr", 0)?.takeIf { it > 0 }
+         return audioQualityForBitrate(bitrate)?.let { it to bitrate }
+     }
+
+@@ -328,12 +343,10 @@
+
+     private fun artworkFromAlbum(albumObject: JSONObject?): String? =
+         albumObject
+-            ?.optString("picUrl")
+-            ?.takeIf(String::isNotBlank)
++            ?.lxNeteaseText("picUrl")
+             ?.let(::secureUrl)
+             ?: albumObject
+-                ?.optString("blurPicUrl")
+-                ?.takeIf(String::isNotBlank)
++                ?.lxNeteaseText("blurPicUrl")
+                 ?.let(::secureUrl)
+
+     private fun secureUrl(url: String): String =
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseUniversalSearchClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseUniversalSearchClient.kt
+@@ -143,6 +143,10 @@
+                 JSONObject().put("s", query).put("type", kind.apiType).put("limit", limit.coerceIn(1, 50)).put("offset", 0),
+             ).optJSONObject("result") ?: return@withContext emptyList()
+         }
++        parseLxSearchMedia(result, kind)
++    }
++
++    internal fun parseLxSearchMedia(result: JSONObject, kind: MeloXSearchKind): List<MeloXSearchMediaItem> {
+         val values = when (kind) {
+             MeloXSearchKind.Albums -> result.optJSONArray("albums")
+             MeloXSearchKind.Artists -> result.optJSONArray("artists")
+@@ -151,7 +155,7 @@
+             MeloXSearchKind.Users -> result.optJSONArray("userprofiles") ?: result.optJSONArray("userProfiles")
+             else -> null
+         } ?: JSONArray()
+-        buildList {
++        return buildList<MeloXSearchMediaItem> {
+             for (i in 0 until values.length()) {
+                 val value = values.optJSONObject(i) ?: continue
+                 val id = if (kind == MeloXSearchKind.Users) value.optLong("userId", -1L) else value.optLong("id", -1L)
+@@ -159,33 +163,33 @@
+                 when (kind) {
+                     MeloXSearchKind.Albums -> add(MeloXSearchMediaItem(
+                         id, kind,
+-                        value.optString("name").ifBlank { "未命名专辑" },
+-                        value.optJSONObject("artist")?.optString("name").orEmpty(),
+-                        secure(value.optString("picUrl").takeIf(String::isNotBlank)),
++                        (value.lxNeteaseText("name") ?: "未命名专辑"),
++                        value.optJSONObject("artist")?.lxNeteaseText("name").orEmpty(),
++                        secure(value.lxNeteaseText("picUrl")),
+                         value.optInt("size", 0),
+                     ))
+                     MeloXSearchKind.Artists -> add(MeloXSearchMediaItem(
+                         id, kind,
+-                        value.optString("name").ifBlank { "未知歌手" },
++                        (value.lxNeteaseText("name") ?: "未知歌手"),
+                         buildList {
+                             val aliases = value.optJSONArray("alias") ?: JSONArray()
+-                            for (j in 0 until aliases.length()) aliases.optString(j).takeIf(String::isNotBlank)?.let(::add)
++                            for (j in 0 until aliases.length()) aliases.optString(j).takeUnless { aliases.isNull(j) || it.isBlank() }?.let(::add)
+                         }.joinToString(" / "),
+-                        secure(value.optString("picUrl").takeIf(String::isNotBlank) ?: value.optString("img1v1Url").takeIf(String::isNotBlank)),
++                        secure(value.lxNeteaseText("picUrl") ?: value.lxNeteaseText("img1v1Url")),
+                     ))
+                     MeloXSearchKind.Playlists -> add(MeloXSearchMediaItem(
+                         id, kind,
+-                        value.optString("name").ifBlank { "未命名歌单" },
+-                        value.optJSONObject("creator")?.optString("nickname").orEmpty(),
+-                        secure(value.optString("coverImgUrl").takeIf(String::isNotBlank) ?: value.optString("picUrl").takeIf(String::isNotBlank)),
++                        (value.lxNeteaseText("name") ?: "未命名歌单"),
++                        value.optJSONObject("creator")?.lxNeteaseText("nickname").orEmpty(),
++                        secure(value.lxNeteaseText("coverImgUrl") ?: value.lxNeteaseText("picUrl")),
+                         value.optInt("trackCount", 0),
+                     ))
+-                    MeloXSearchKind.Podcasts -> add(MeloXSearchMediaItem(id, kind, value.optString("name").ifBlank { "未命名播客" }, value.optJSONObject("dj")?.optString("nickname").orEmpty(), secure(value.optString("picUrl").takeIf(String::isNotBlank)), value.optInt("programCount", 0)))
+-                    MeloXSearchKind.Users -> add(MeloXSearchMediaItem(value.optLong("userId", id), kind, value.optString("nickname").ifBlank { "网易云用户" }, value.optString("signature"), secure(value.optString("avatarUrl").takeIf(String::isNotBlank))))
++                    MeloXSearchKind.Podcasts -> add(MeloXSearchMediaItem(id, kind, (value.lxNeteaseText("name") ?: "未命名播客"), value.optJSONObject("dj")?.lxNeteaseText("nickname").orEmpty(), secure(value.lxNeteaseText("picUrl")), value.optInt("programCount", 0)))
++                    MeloXSearchKind.Users -> add(MeloXSearchMediaItem(value.optLong("userId", id), kind, (value.lxNeteaseText("nickname") ?: "网易云用户"), value.lxNeteaseText("signature").orEmpty(), secure(value.lxNeteaseText("avatarUrl"))))
+                     else -> Unit
+                 }
+             }
+-        }
++        }.distinctBy { it.id }
+     }
+
+     suspend fun uploadCloudSong(

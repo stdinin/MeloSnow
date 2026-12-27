@@ -4,6 +4,10 @@ import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Ignore JSON null without confusing it with a literal song or artist name. */
+internal fun JSONObject.lxNeteaseText(key: String): String? =
+    (opt(key) as? String)?.trim()?.takeIf(String::isNotEmpty)
+
 /**
  * LX wy public-catalog adapter. Only the transport is supplied by the host.
  * No account, playback endpoint or third-party script sees these requests.
@@ -29,7 +33,10 @@ internal class LxWyCatalog(private val request: (String, JSONObject) -> JSONObje
         // LX Desktop also documents cloudsearch. The old song/list/page endpoint
         // is retired on some deployments. Accept both result formats.
         val body = read("/api/cloudsearch/pc", args)
-        body.optJSONObject("result")?.let { return it }
+        body.optJSONObject("result")?.let { result ->
+            if (result.isNull("privileges")) body.optJSONArray("privileges")?.let { result.put("privileges", it) }
+            return result
+        }
         if (type != 1) throw IOException("LX wy 搜索缺少 result")
         val data = body.optJSONObject("data") ?: throw IOException("LX wy 搜索缺少 data")
         val resources = data.optJSONArray("resources") ?: throw IOException("LX wy 缺少 resources")
@@ -39,7 +46,9 @@ internal class LxWyCatalog(private val request: (String, JSONObject) -> JSONObje
             if (item != null) songs.put(item)
         }
         return JSONObject().put("songs", songs).apply {
-            if (data.has("totalCount")) put("songCount", data.getLong("totalCount"))
+            data.optLong("totalCount", -1L).takeIf { it >= 0L }?.let { put("songCount", it) }
+            if (!data.isNull("hasMore")) put("hasMore", data.optBoolean("hasMore"))
+            data.optJSONArray("privileges")?.let { put("privileges", it) }
         }
     }
 

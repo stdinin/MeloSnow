@@ -53,3 +53,7 @@
 ### QQ 音乐歌曲搜索回归
 
 新增 LxQqSearchMetadataTest 七项离线用例，覆盖公开签名固定向量、请求参数、限定节点切换、有限重试、空结果、专辑及封面回退、音质数组。补丁应用及差异检查通过；实际 JVM 与 APK 构建结果以关联 Android 工作流为准。
+
+### 网易云搜索回归
+
+新增 LxNeteaseSearchMetadataTest 四项离线用例，覆盖后续页占位总数、真实空页、替代响应结构、JSON null、同 ID 去重、音质提示以及目录数据。补丁应用及差异检查通过；实际 JVM 与 APK 构建结果以关联 Android 工作流为准。
