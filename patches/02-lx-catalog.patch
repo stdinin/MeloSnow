@@ -1,0 +1,249 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseSearchClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseSearchClient.kt
+@@ -41,6 +41,10 @@
+     // 设备身份由进程级单例提供（2026-11-30）：修复前每个实例各自随机、每次启动换新。
+     private val deviceId: String get() = NeteaseDeviceIdentity.deviceId
+ 
++    internal val lxWy = LxWyCatalog { path, args ->
++        eapi(path, args, authenticated = false, cookieHeaderOverride = "")
++    }
++
+     suspend fun accountProfile(
+         cookieHeader: String = cookieProvider(),
+     ): NeteaseAccountProfile = withContext(Dispatchers.IO) {
+@@ -97,31 +101,7 @@
+         val query = normalizeNeteaseSongQuery(keywords)
+         if (query.isEmpty()) return@withContext MusicPage(emptyList(), safePage, size, 0)
+ 
+-        val payload = JSONObject()
+-            .put("s", query)
+-            .put("type", 1)
+-            .put("limit", size)
+-            .put("offset", (safePage.toLong() - 1) * size)
+-            .put("total", safePage == 1)
+-
+-        // /api/search/song/list/page (the older LX Music route) was retired by
+-        // NetEase: it now answers {"code":400,"message":"搜索结果空，请稍后重试"}
+-        // for every keyword. The web catalog search still returns the modern
+-        // song shape (ar/al/dt plus hr/sq/h/m/l tiers) that neteaseSearchQuality
+-        // reads. /api/search/get is the legacy fallback: it keeps working but
+-        // ships artists/album/duration and no quality tiers, so the parsed rows
+-        // simply carry no quality hint.
+-        val response = try {
+-            eapi("/api/cloudsearch/pc", payload, authenticated = false)
+-        } catch (cancelled: CancellationException) {
+-            throw cancelled
+-        } catch (retired: Exception) {
+-            NeteaseQrDiag.log("search", "cloudsearch/pc failed: ${retired.message}")
+-            eapi("/api/search/get", payload, authenticated = false)
+-        }
+-
+-        val result = response.optJSONObject("result")
+-            ?: throw IOException("网易云歌曲搜索响应缺少 result")
++        val result = lxWy.search(query, 1, safePage, size)
+         val songs = result.optJSONArray("songs") ?: JSONArray()
+         val items = buildList {
+             for (index in 0 until songs.length()) {
+@@ -153,6 +133,8 @@
+                         name = song.optString("name", "未知歌曲"),
+                         artists = artists.ifBlank { "未知歌手" },
+                         album = album,
++                        albumId = albumObject?.optLong("id")?.takeIf { it > 0 },
++                        artistId = artistsArray.optJSONObject(0)?.optLong("id")?.takeIf { it > 0 },
+                         artworkUrl = artwork,
+                         durationMs = neteaseSearchDurationMs(song),
+                         bestQuality = quality?.first,
+@@ -238,58 +220,7 @@
+         ensureArtwork(listOf(song)).firstOrNull() ?: song
+ 
+     suspend fun lyrics(songId: Long): LyricsDocument = withContext(Dispatchers.IO) {
+-        val primary = try {
+-            parseLyrics(
+-                eapi(
+-                    uri = "/api/song/lyric/v1",
+-                    data = JSONObject()
+-                        .put("id", songId)
+-                        .put("cp", false)
+-                        .put("tv", 0)
+-                        .put("lv", 0)
+-                        .put("rv", 0)
+-                        .put("kv", 0)
+-                        .put("yv", 0)
+-                        .put("ytv", 0)
+-                        .put("yrv", 0),
+-                ),
+-            ).withoutPlaceholderLyrics()
+-        } catch (error: CancellationException) {
+-            throw error
+-        } catch (error: Exception) {
+-            null
+-        }
+-        if (primary != null && primary.lines.isNotEmpty()) return@withContext primary
+-
+-        // Account/client-specific responses can report "instrumental" for songs
+-        // whose public lyric endpoint still has LRC. Do not forward account cookies.
+-        try {
+-            val url = okhttp3.HttpUrl.Builder()
+-                .scheme("https")
+-                .host("music.163.com")
+-                .addPathSegments("api/song/lyric")
+-                .addQueryParameter("id", songId.toString())
+-                .apply {
+-                    listOf("lv", "tv", "rv", "kv", "yv", "ytv", "yrv").forEach {
+-                        addQueryParameter(it, "-1")
+-                    }
+-                }
+-                .build()
+-            val request = Request.Builder().url(url)
+-                .header("User-Agent", "Mozilla/5.0")
+-                .header("Referer", "https://music.163.com/")
+-                .build()
+-            httpClient.newCall(request).execute().use { response ->
+-                if (!response.isSuccessful) throw IOException("网易云公开歌词请求失败：HTTP ${response.code}")
+-                val body = JSONObject(response.body.string())
+-                if (body.optInt("code") != 200) throw IOException("网易云公开歌词错误码 ${body.optInt("code")}")
+-                parseLyrics(body).withoutPlaceholderLyrics()
+-            }
+-        } catch (error: CancellationException) {
+-            throw error
+-        } catch (error: Exception) {
+-            primary ?: throw error
+-        }
++        parseLyrics(lxWy.lyric(songId)).withoutPlaceholderLyrics()
+     }
+ 
+     private fun parseLyrics(response: JSONObject): LyricsDocument {
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseUniversalSearchClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseUniversalSearchClient.kt
+@@ -129,15 +129,20 @@
+             .build().singleDispatch()
+     }
+ 
++    private val lxWy by lazy { NeteaseSearchClient(httpClient).lxWy }
++
+     suspend fun searchMedia(keywords: String, kind: MeloXSearchKind, limit: Int = 30): List<MeloXSearchMediaItem> = withContext(Dispatchers.IO) {
+         if (kind == MeloXSearchKind.Songs) return@withContext emptyList()
+         val query = keywords.trim()
+         if (query.isEmpty()) return@withContext emptyList()
+-        val response = eapi(
+-            "/api/search/get",
+-            JSONObject().put("s", query).put("type", kind.apiType).put("limit", limit.coerceIn(1, 50)).put("offset", 0),
+-        )
+-        val result = response.optJSONObject("result") ?: return@withContext emptyList()
++        val result = when (kind) {
++            MeloXSearchKind.Albums, MeloXSearchKind.Artists, MeloXSearchKind.Playlists ->
++                lxWy.search(query, kind.apiType, 1, limit.coerceIn(1, 50))
++            else -> eapi(
++                "/api/search/get",
++                JSONObject().put("s", query).put("type", kind.apiType).put("limit", limit.coerceIn(1, 50)).put("offset", 0),
++            ).optJSONObject("result") ?: return@withContext emptyList()
++        }
+         val values = when (kind) {
+             MeloXSearchKind.Albums -> result.optJSONArray("albums")
+             MeloXSearchKind.Artists -> result.optJSONArray("artists")
+@@ -536,8 +541,8 @@
+ 
+     suspend fun collectionSongs(item: MeloXSearchMediaItem): List<SearchSong> = withContext(Dispatchers.IO) {
+         val values = when (item.kind) {
+-            MeloXSearchKind.Albums -> eapi("/api/v1/album/${item.id}", JSONObject()).optJSONArray("songs")
+-            MeloXSearchKind.Artists -> eapi("/api/v1/artist/${item.id}", JSONObject()).optJSONArray("hotSongs")
++            MeloXSearchKind.Albums -> lxWy.album(item.id)
++            MeloXSearchKind.Artists -> lxWy.artist(item.id, 1, 100)
+             MeloXSearchKind.Users -> JSONArray()
+             MeloXSearchKind.Podcasts -> {
+                 val response = eapi(
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/library/NeteaseLibraryClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/library/NeteaseLibraryClient.kt
+@@ -321,35 +321,11 @@
+         )
+     }
+ 
++    private val lxWy by lazy { com.lladlam.melox.core.network.NeteaseSearchClient(httpClient).lxWy }
++
+     suspend fun explorePlaylists(category: String, limit: Int = 50): List<NeteasePlaylistSummary> =
+         withContext(Dispatchers.IO) {
+-            val authenticated = NeteaseSessionStore.containsMusicU(cookieProvider())
+-            if (category == "排行榜") migration.rankings()?.let { return@withContext it }
+-            val response = when (category) {
+-                "推荐歌单" -> eapi(
+-                    "/api/personalized/playlist",
+-                    JSONObject().put("limit", limit).put("total", true).put("n", 1_000),
+-                    authenticated,
+-                )
+-                "排行榜" -> eapi("/api/toplist", JSONObject(), authenticated)
+-                "精品歌单" -> eapi(
+-                    "/api/playlist/highquality/list",
+-                    JSONObject().put("cat", "全部").put("limit", limit).put("lasttime", 0).put("total", true),
+-                    authenticated,
+-                )
+-                else -> eapi(
+-                    "/api/playlist/list",
+-                    JSONObject().put("cat", category).put("order", "hot").put("offset", 0)
+-                        .put("limit", limit).put("total", true),
+-                    authenticated,
+-                )
+-            }
+-            val values = when (category) {
+-                "推荐歌单" -> response.optJSONArray("result")
+-                "排行榜" -> response.optJSONArray("list")
+-                else -> response.optJSONArray("playlists")
+-            } ?: JSONArray()
+-            parsePlaylists(values)
++            parsePlaylists(lxWy.playlists(category, 1, limit.coerceIn(1, 200)))
+         }
+ 
+     suspend fun intelligenceModeSongs(seedSongId: Long, playlistId: Long): List<SearchSong> = withContext(Dispatchers.IO) {
+@@ -555,7 +531,7 @@
+ 
+     private fun fetchPlaylistBase(playlistId: Long): PlaylistDetailBase {
+         val authenticated = NeteaseSessionStore.containsMusicU(cookieProvider())
+-        val response = eapi(
++        val response = if (!authenticated) JSONObject().put("playlist", lxWy.playlist(playlistId)) else eapi(
+             uri = "/api/v6/playlist/detail",
+             data = JSONObject()
+                 .put("id", playlistId)
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteaseProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteaseProvider.kt
+@@ -76,12 +76,6 @@
+         httpClient = httpClient,
+     )
+ 
+-    // Each provider instance owns its pagination, independent of the UI's single-page search.
+-    private val searchPages = NeteaseSearchPages(
+-        selected = { context?.let(LegacyNeteaseSearch::selection) },
+-        pluginSearch = LegacyNeteaseSearch::fetchTrackPage,
+-    )
+-
+     override suspend fun searchSongs(
+         query: String,
+         page: Int,
+@@ -89,16 +83,16 @@
+     ): MusicPage<MusicTrack> {
+         if (page < 1) return MusicPage(emptyList(), 1, pageSize.coerceAtLeast(1), 0)
+         return withContext(Dispatchers.IO) {
+-            searchPages.load(normalizeNeteaseSongQuery(query), page, pageSize) {
+-                val native = searchClient.searchSongPage(query, page, pageSize)
+-                val songs = searchClient.ensureArtwork(native.items, authenticated = false)
++            run {
++                val lxPage = searchClient.searchSongPage(query, page, pageSize)
++                val songs = searchClient.ensureArtwork(lxPage.items, authenticated = false)
+                 MusicPage(songs.map { song ->
+                     MusicTrack(
+                         id = MusicResourceId(MusicSource.Netease, song.id.toString()),
+                         title = song.name,
+                         artists = song.artists.split(" / ").map(String::trim).filter(String::isNotBlank)
+                             .map { MusicArtistRef(name = it) },
+-                        album = song.album.takeIf(String::isNotBlank)?.let { MusicAlbumRef(name = it, artworkUrl = song.artworkUrl) },
++                        album = song.album.takeIf(String::isNotBlank)?.let { MusicAlbumRef(id = song.albumId?.let { aid -> MusicResourceId(source, aid.toString()) }, name = it, artworkUrl = song.artworkUrl) },
+                         artworkUrl = song.artworkUrl,
+                         durationMs = song.durationMs.takeIf { it > 0L },
+                         availability = TrackAvailability.Playable,
+@@ -106,7 +100,7 @@
+                         bestQuality = song.bestQuality,
+                         bestBitrate = song.bestBitrate,
+                     )
+-                }, native.page, native.pageSize, native.total, native.hasMore)
++                }, lxPage.page, lxPage.pageSize, lxPage.total, lxPage.hasMore)
+             }
+         }
+     }
