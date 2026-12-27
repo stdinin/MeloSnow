@@ -162,6 +162,7 @@ internal suspend fun readImportPages(row: MusicPlaylistSummary, current: () -> B
     val tracks = mutableListOf<MusicTrack>()
     val seen = hashSetOf<List<MusicResourceId>>()
     var total: Long? = null
+    val listedCount = row.trackCount?.takeIf { it >= 0 }?.toLong()
     var page = 1
     while (true) {
         currentCoroutineContext().ensureActive()
@@ -173,11 +174,11 @@ internal suspend fun readImportPages(row: MusicPlaylistSummary, current: () -> B
         check(ids.all { it.sourceId == row.id.sourceId })
         check(ids.isEmpty() || seen.add(ids)) { "歌单分页重复，请重试" }
         tracks += part.tracks
-        val more = part.hasMore ?: (total?.let { tracks.size.toLong() < it } ?: (ids.size == 50))
+        val more = part.hasMore ?: ((total ?: listedCount)?.let { tracks.size.toLong() < it } ?: (ids.size == 50))
         if (!more) break
         check(ids.isNotEmpty()) { "歌单分页中断，请重试" }
     }
-    val expected = total ?: row.trackCount?.takeIf { it >= 0 }?.toLong()
+    val expected = total ?: listedCount
     check(expected == null || expected == tracks.size.toLong()) { "歌单尚未完整加载" }
     return tracks
 }

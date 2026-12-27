@@ -87,4 +87,13 @@ class ImportedPlaylistsTest {
         assertEquals(setOf(row.id), ImportedPlaylists.existingIds("user", rows, keys))
         assertTrue(ImportedPlaylists.existingIds("other", rows, keys).isEmpty())
     }
+
+    @Test fun summaryCountGuidesShortPagesWithoutPaginationMetadata() = runBlocking {
+        val known = row.copy(trackCount = 2)
+        val songs = readImportPages(known, { true }) { page ->
+            check(page <= 2)
+            MusicPlaylistDetail(known, listOf(track.copy(id = id(page.toString()))))
+        }
+        assertEquals(listOf("1", "2"), songs.map { it.id.value })
+    }
 }
