@@ -1,0 +1,54 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
+@@ -813,7 +813,10 @@
+                     SonifyLibraryHost(
+                         source = source,
+                         session = session,
+-                        snapshot = snapshot,
++                        snapshot = if (source == MusicSource.Local && importedRows.isNotEmpty()) {
++                            val base = snapshot ?: NeteaseLibrarySnapshot(emptyList(), emptyList(), emptyList())
++                            base.copy(playlists = importedRows + base.playlists)
++                        } else snapshot,
+                         providerAlbums = savedAlbums,
+                         providerArtists = followedArtists,
+                         loading = loading,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyLibraryHost.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyLibraryHost.kt
+@@ -58,6 +58,7 @@
+ import com.lladlam.melox.core.music.provider.MeloXLegacyUiBridge
+ import com.lladlam.melox.core.music.provider.MeloXMusicProviders
+ import com.lladlam.melox.core.music.provider.MeloXUnifiedFavorites
++import com.lladlam.melox.core.music.provider.ImportedPlaylists
+ import com.lladlam.melox.core.music.provider.PlaylistCapability
+ import com.lladlam.melox.core.music.provider.PlaylistSyncCapability
+ import com.lladlam.melox.core.music.provider.loadAllAlbumTracks
+@@ -249,8 +250,11 @@
+             MeloXUnifiedFavorites.tracks(appContext).map(MeloXLegacyUiBridge::track)
+         } else emptyList()
+     }
+-    val localPlaylistTargets: List<SonifyPlaylistTarget> = remember(downloadedPlaylists) {
+-        downloadedPlaylists.map { downloaded ->
++    val localPlaylistTargets: List<SonifyPlaylistTarget> = remember(downloadedPlaylists, snapshot, source) {
++        val imports = snapshot?.playlists.orEmpty().filter {
++            source == MusicSource.Local && it.isMeloXLocal && ImportedPlaylists.owns(it.providerPlaylist)
++        }.map { SonifyPlaylistTarget(summary = it) }
++        imports + downloadedPlaylists.map { downloaded ->
+             SonifyPlaylistTarget(
+                 summary = NeteasePlaylistSummary(
+                     id = downloaded.playlist.id,
+@@ -992,11 +996,14 @@
+         )
+     }
+     if (target.summary.isMeloXLocal) {
++        val imported = target.summary.providerPlaylist?.takeIf { ImportedPlaylists.owns(it) }
++        val tracks = if (imported == null) MeloXUnifiedFavorites.tracks(context)
++            else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ImportedPlaylists.tracks(context, imported) }
+         return@runCatching SonifyPlaylistData(
+             name = target.summary.name,
+             artworkUrl = target.summary.coverUrl,
+             description = target.summary.description,
+-            songs = MeloXUnifiedFavorites.tracks(context).map(MeloXLegacyUiBridge::track),
++            songs = tracks.map(MeloXLegacyUiBridge::track),
+             creatorName = target.summary.creatorName,
+         )
+     }
