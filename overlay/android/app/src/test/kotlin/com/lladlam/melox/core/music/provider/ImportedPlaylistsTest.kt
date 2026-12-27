@@ -72,4 +72,11 @@ class ImportedPlaylistsTest {
             runBlocking { readImportPages(known, { true }) { MusicPlaylistDetail(known, listOf(track), null, false) } }
         }
     }
+    @Test fun resumeOnlyOffersRowsStillVisibleToTheOriginalAccount() {
+        val saved = setOf(ImportedPlaylists.key("a", id("42")), ImportedPlaylists.key("a", id("deleted")))
+        val rows = listOf(row, row.copy(id = id("new")), row.copy(id = MusicResourceId(MusicSource.Kuwo, "42")))
+        assertEquals(setOf(row.id), ImportedPlaylists.selectPending(rows, "a", saved))
+        assertTrue(ImportedPlaylists.selectPending(rows, "b", saved).isEmpty())
+        assertTrue(ImportedPlaylists.selectPending(emptyList(), "a", saved).isEmpty())
+    }
 }

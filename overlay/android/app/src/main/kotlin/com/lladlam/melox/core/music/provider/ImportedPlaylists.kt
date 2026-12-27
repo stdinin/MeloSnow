@@ -29,6 +29,40 @@ internal object ImportedPlaylists {
     private fun directory(app: Context) = File(app.noBackupFilesDir, "imported-playlists")
     private fun file(app: Context, key: String) = AtomicFile(File(directory(app), key))
 
+    /** Only digests of selected IDs are persisted, never names, tokens, or destination accounts. */
+    private fun batch(app: Context, source: SourceId, account: String) =
+        file(app, "pending-" + key(account, MusicResourceId(source, "batch")))
+
+    internal fun selectPending(rows: List<MusicPlaylistSummary>, account: String, saved: Set<String>) =
+        rows.map { it.id }.filterTo(linkedSetOf()) { key(account, it) in saved }
+
+    @Synchronized
+    fun pending(app: Context, source: SourceId, account: String, rows: List<MusicPlaylistSummary>): Set<MusicResourceId> {
+        val saved = try {
+            batch(app, source, account).openRead().bufferedReader().use { it.readLines().toSet() }
+        } catch (_: java.io.IOException) { return emptySet() }
+        return selectPending(rows, account, saved)
+    }
+
+    @Synchronized
+    fun checkpoint(app: Context, source: SourceId, account: String, keys: List<String>) {
+        val dest = batch(app, source, account)
+        if (keys.isEmpty()) {
+            dest.delete()
+            return
+        }
+        val output = dest.startWrite()
+        try {
+            val writer = output.bufferedWriter()
+            for (digest in keys) writer.appendLine(digest)
+            writer.flush()
+            dest.finishWrite(output)
+        } catch (failure: Throwable) {
+            dest.failWrite(output)
+            throw failure
+        }
+    }
+
     internal fun header(row: MusicPlaylistSummary, count: Int) = JSONObject()
         .put("source", row.id.sourceId.value).put("id", row.id.value)
         .put("title", row.title).put("cover", row.artworkUrl).put("description", row.description)
