@@ -26,6 +26,37 @@ internal class LxPublicLyrics(client: OkHttpClient) {
         }
     }
 
+    suspend fun kugou(track: MusicTrack): LyricsDocument {
+        require(track.id.sourceId.builtIn == MusicSource.Kugou)
+        val hash = (track.providerMetadata as? ProviderTrackMetadata.Kugou)?.hash ?: track.id.value
+        require(hash.isNotBlank())
+        val search = "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&lrctxt=1".toHttpUrl()
+            .newBuilder().addQueryParameter("keyword", track.title).addQueryParameter("hash", hash)
+            .addQueryParameter("timelength", (track.durationMs ?: 0L).toString()).build()
+        val candidate = read(search).optJSONArray("candidates")?.optJSONObject(0)
+            ?: return LyricsDocument(emptyList())
+        val key = candidate.getString("accesskey")
+        val id = candidate.getString("id")
+        require(id.isNotBlank() && key.isNotBlank())
+        val rich = candidate.optInt("krctype") == 1 && candidate.optInt("contenttype") != 1
+        for (format in if (rich) listOf("krc", "lrc") else listOf("lrc")) {
+            val url = "https://lyrics.kugou.com/download?ver=1&client=pc&charset=utf8".toHttpUrl()
+                .newBuilder().addQueryParameter("id", id).addQueryParameter("accesskey", key)
+                .addQueryParameter("fmt", format).build()
+            try {
+                val payload = read(url)
+                val content = payload.getString("content")
+                val lyrics = if (format == "krc" && payload.optInt("contenttype") != 1)
+                    com.lladlam.melox.core.lyrics.KugouKrcLyricsParser.decodeAndParse(content)
+                else LrcLyricsParser.parse(String(java.util.Base64.getDecoder().decode(content), Charsets.UTF_8))
+                if (lyrics != null && lyrics.lines.isNotEmpty()) return lyrics
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException || e is InterruptedException || format == "lrc") throw e
+            }
+        }
+        return LyricsDocument(emptyList())
+    }
+
     suspend fun kuwo(track: MusicTrack): LyricsDocument {
         require(track.id.sourceId.builtIn == MusicSource.Kuwo)
         val id = requireNotNull(track.id.value.toLongOrNull()?.takeIf { it > 0 })

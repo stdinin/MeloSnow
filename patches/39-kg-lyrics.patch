@@ -1,0 +1,23 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
+@@ -76,10 +76,7 @@
+         sessionProvider = sessionProvider,
+         httpClient = httpClient,
+     )
+-    private val lyrics = KugouLyricsClient(
+-        sessionProvider = sessionProvider,
+-        httpClient = httpClient,
+-    )
++    private val lyrics = com.lladlam.melox.core.network.LxPublicLyrics(httpClient)
+     private val discovery = KugouDiscoveryClient(
+         sessionProvider = sessionProvider,
+         httpClient = httpClient,
+@@ -134,7 +131,7 @@
+     ): MusicPage<MusicArtistSummary> =
+         lxCatalog.artists(query, page, pageSize, catalog::parseArtist)
+ 
+-    override suspend fun lyrics(track: MusicTrack): LyricsDocument = lyrics.lyrics(track)
++    override suspend fun lyrics(track: MusicTrack): LyricsDocument = lyrics.kugou(track)
+ 
+     override suspend fun resolvePlayback(
+         track: MusicTrack,
