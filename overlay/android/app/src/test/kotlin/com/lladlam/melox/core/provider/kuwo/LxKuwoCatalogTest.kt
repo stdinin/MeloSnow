@@ -98,4 +98,27 @@ class LxKuwoCatalogTest {
         assertEquals(3L, detail.totalTracks)
         assertEquals(false, detail.hasMore)
     }
+    @Test fun rankingAndNewSongsUseIndependentPages() = kotlinx.coroutines.runBlocking {
+        assertEquals("17", kwCharts(2, 1).items.single().id.value)
+        assertTrue(kwCharts(Int.MAX_VALUE, 10).items.isEmpty())
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            if (url.host == "wapi.kuwo.cn") throw java.io.IOException("offline")
+            assertEquals("17", url.queryParameter("id"))
+            assertEquals("0", url.queryParameter("pn"))
+            assertEquals("1", url.queryParameter("rn"))
+            okhttp3.Response.Builder().request(chain.request()).code(200).message("OK")
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .body("""{"num":"2","musiclist":[{"id":8,"song_duration":"103"}]}""".toResponseBody()).build()
+        }.build()
+        val catalog = LxKuwoCatalog(http) {
+            assertEquals("103", it.getString("DURATION"))
+            MusicTrack(MusicResourceId(MusicSource.Kuwo, "8"), "B", emptyList())
+        }
+        val feed = catalog.home(10, 1, 4)
+        assertTrue(feed.recommendedPlaylists.isEmpty())
+        assertEquals(4, feed.rankings.size)
+        assertEquals("8", feed.newSongs.single().id.value)
+        assertTrue(catalog.chart(feed.rankings[1], 1, 1).hasMore)
+    }
 }

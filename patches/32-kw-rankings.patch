@@ -1,0 +1,32 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
+@@ -42,6 +42,7 @@
+     httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+ ) : MusicProvider,
+     SearchCapability,
++    com.lladlam.melox.core.music.provider.RankingCatalogCapability,
+     com.lladlam.melox.core.music.provider.ArtistCapability,
+     com.lladlam.melox.core.music.provider.HomeFeedCapability,
+     com.lladlam.melox.core.music.provider.CatalogSearchCapability,
+@@ -61,6 +62,7 @@
+         MusicCapability.Playlists,
+         MusicCapability.Albums,
+         MusicCapability.Artists,
++        MusicCapability.Rankings,
+     )
+ 
+     private val appContext = context.applicationContext
+@@ -170,7 +172,12 @@
+     }
+ 
+     override suspend fun homeFeed(playlistLimit: Int, newSongLimit: Int, rankingLimit: Int) =
+-        lxCatalog.home(playlistLimit)
++        lxCatalog.home(playlistLimit, newSongLimit, rankingLimit)
++
++    override suspend fun rankings(page: Int, pageSize: Int) = kwCharts(page, pageSize)
++
++    override suspend fun rankingTracks(ranking: com.lladlam.melox.core.music.model.MusicRankingSummary, page: Int, pageSize: Int) =
++        lxCatalog.chart(ranking, page, pageSize)
+ 
+     override suspend fun playlists(page: Int, pageSize: Int) = lxCatalog.playlists(page, pageSize)
+ 

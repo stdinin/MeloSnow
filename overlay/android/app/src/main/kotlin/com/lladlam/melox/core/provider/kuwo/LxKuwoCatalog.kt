@@ -2,6 +2,7 @@ package com.lladlam.melox.core.provider.kuwo
 
 import com.lladlam.melox.core.music.model.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runInterruptible
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -31,10 +32,30 @@ internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObjec
             .addQueryParameter("all", query.trim()).addQueryParameter("ft", kind).build())
     }
 
-    suspend fun home(limit: Int): MusicHomeFeed {
-        if (limit <= 0) return MusicHomeFeed()
-        val size = limit.coerceAtMost(200)
-        return MusicHomeFeed(recommendedPlaylists = playlists(1, size).items.take(size))
+    suspend fun chart(row: MusicRankingSummary, page: Int, size: Int): MusicPage<MusicTrack> {
+        require(row.id.sourceId.builtIn == MusicSource.Kuwo)
+        val url = kwWindow("https://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&type=bang&data=content&isbang=1", page, size)
+            .addQueryParameter("id", kwId(row.id.value)).build()
+        return kwSongPage(read(url), page, size, parse)
+    }
+
+    suspend fun home(limit: Int, songs: Int = 0, ranks: Int = 0) = kotlinx.coroutines.coroutineScope {
+        suspend fun <T> section(count: Int, block: suspend (Int) -> List<T>): Result<List<T>>? {
+            if (count <= 0) return null
+            return try {
+                Result.success(block(count.coerceAtMost(200)).take(count))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            }
+        }
+        val lists = async { section(limit) { playlists(1, it).items } }
+        val latest = async { section(songs) { chart(kwBoards.first { it.id.value == "17" }, 1, it).items } }
+        val results = listOfNotNull(lists.await(), latest.await())
+        if (results.isNotEmpty() && results.all { it.isFailure } && ranks <= 0) throw results.first().exceptionOrNull()!!
+        MusicHomeFeed(lists.await()?.getOrNull().orEmpty(), latest.await()?.getOrNull().orEmpty(),
+            kwBoards.take(ranks.coerceAtLeast(0)))
     }
 
     suspend fun playlists(page: Int, size: Int): MusicPage<MusicPlaylistSummary> {
@@ -111,7 +132,7 @@ internal fun kwTracks(body: JSONObject, album: MusicAlbumSummary? = null): List<
         add(JSONObject().put("MUSICRID", "MUSIC_$id").put("SONGNAME", row.optString("name"))
             .put("isrc", com.lladlam.melox.core.music.model.lxRecordingCode(row))
             .put("ARTISTID", row.optString("artistid"))
-            .put("ARTIST", row.optString("artist")).put("DURATION", row.optString("duration"))
+            .put("ARTIST", row.optString("artist")).put("DURATION", row.optString("duration").ifBlank { row.optString("song_duration") })
             .put("ALBUM", album?.title ?: row.optString("album"))
             .put("ALBUMID", album?.id?.value ?: row.optString("albumid"))
             .put("FORMATS", row.optString("formats")).put("N_MINFO", row.optString("N_MINFO")))
@@ -177,4 +198,18 @@ internal fun kwArtistRow(row: JSONObject): MusicArtistSummary? {
     val id = row.optLong("artistid", row.optLong("ARTISTID", row.optLong("id"))).takeIf { it > 0 } ?: return null
     val name = row.optString("name").ifBlank { row.optString("ARTIST").ifBlank { row.optString("NAME") } }.takeIf { it.isNotBlank() } ?: return null
     return MusicArtistSummary(MusicResourceId(MusicSource.Kuwo, id.toString()), name)
+}
+
+// Public board IDs from LX kw. Only the directory is fixed, entries are read per page.
+private val kwBoards = listOf(
+    "93" to "飙升榜", "17" to "新歌榜", "16" to "热歌榜", "104" to "华语榜",
+    "182" to "粤语榜", "22" to "欧美榜", "184" to "韩语榜", "183" to "日语榜",
+    "26" to "经典怀旧榜", "204" to "现场音乐榜", "242" to "电音榜", "278" to "古风音乐榜",
+    "64" to "影视金曲榜", "290" to "ACG新歌榜", "255" to "KTV点唱榜", "187" to "流行趋势榜",
+).map { (id, name) -> MusicRankingSummary(MusicResourceId(MusicSource.Kuwo, id), name) }
+
+internal fun kwCharts(page: Int, size: Int): MusicPage<MusicRankingSummary> {
+    require(page > 0 && size in 1..200)
+    val start = ((page - 1L) * size).coerceAtMost(kwBoards.size.toLong()).toInt()
+    return MusicPage(kwBoards.drop(start).take(size), page, size, kwBoards.size.toLong())
 }
