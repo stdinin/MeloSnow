@@ -17,6 +17,12 @@ class LxSearchOrderTest {
         }
     }
 
+    @Test fun tiesPreferTheEarlierRankWithinEachProvider() {
+        val first = song(MusicSource.Kuwo, "Other")
+        val cover = song(MusicSource.Kuwo, "Demo", "2")
+        assertEquals(listOf(b, cover, first), lxSearchOrder("Demo", listOf(first, cover, b)))
+    }
+
     @Test fun singleSourcePreservesOriginalRankAndDeduplicatesById() {
         val other = song(MusicSource.Kuwo, "Demo (Live)", "2")
         assertEquals(listOf(other, a), lxSearchOrder("Demo", listOf(other, a, a)))

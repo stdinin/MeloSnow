@@ -1,0 +1,368 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/UnifiedMusicService.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/UnifiedMusicService.kt
+@@ -27,34 +27,58 @@
+         constructor(source: MusicSource, message: String) : this(SourceId.fromBuiltIn(source), message)
+         val source: MusicSource get() = sourceId.builtIn ?: error("Dynamic search failure: ${sourceId.value}")
+     }
+-
++
++    private val paginationIdentity = Any()
++
++    /** Opaque, query-scoped pagination knowledge returned after a successful search.
++     * The caller may pass it back while navigating pages; a fresh search or refresh starts
++     * without it. End pages are inclusive: returning to them still requests the provider. */
++    class Pagination internal constructor(
++        internal val identity: Any,
++        internal val query: String,
++        internal val sources: Set<SourceId>,
++        internal val pageSize: Int,
++        internal val generation: Long,
++        internal val exhaustedAt: Map<SourceId, Int>,
++    )
++
+     data class SearchResult(
+         val tracks: List<MusicTrack>,
+         val failures: List<SearchFailure> = emptyList(),
+         val aggregated: List<AggregatedTrack> = emptyList(),
+         val pages: Map<SourceId, MusicPage<MusicTrack>> = emptyMap(),
++        val pagination: Pagination? = null,
+     )
+-
++
+     suspend fun searchSongs(
+         query: String,
+         sources: Set<MusicSource>,
+         page: Int = 1,
+         pageSizePerProvider: Int = 20,
+-    ): SearchResult = searchSourceIds(query, sources.mapTo(linkedSetOf(), SourceId::fromBuiltIn), page, pageSizePerProvider)
++        previous: Pagination? = null,
++    ): SearchResult = searchSourceIds(query, sources.mapTo(linkedSetOf(), SourceId::fromBuiltIn), page, pageSizePerProvider, previous)
+-
++
+     suspend fun searchSourceIds(
+         query: String,
+         sources: Set<SourceId>,
+         page: Int = 1,
+         pageSizePerProvider: Int = 20,
++        previous: Pagination? = null,
+     ): SearchResult = coroutineScope {
+         val normalized = query.trim()
+         if (normalized.isEmpty() || sources.isEmpty()) return@coroutineScope SearchResult(emptyList())
+-
++
+         require(page > 0 && pageSizePerProvider in 1..100 && sources.size <= 64)
+         val generation = registry.generation
+-        val orderedSources = sources.sortedBy { it.value }
++        val pageSize = pageSizePerProvider.coerceIn(1, 50)
++        val exhausted = previous?.takeIf {
++            it.identity === paginationIdentity && it.query == normalized && it.sources == sources &&
++                it.pageSize == pageSize && it.generation == generation
++        }?.exhaustedAt.orEmpty().toMutableMap()
++        val orderedSources = sources.sortedBy { it.value }.filter { source ->
++            page <= (exhausted[source] ?: Int.MAX_VALUE)
++        }
+         val lifetimes = registry.providerLifetimes()
+         val requests = orderedSources.map { source ->
+             async {
+                 val provider = registry[source]
+@@ -65,9 +89,9 @@
+                     source to try {
+                         val result = search.searchSongs(
+                             query = normalized,
+                             page = page.coerceAtLeast(1),
+-                            pageSize = pageSizePerProvider.coerceIn(1, 50),
++                            pageSize = pageSize,
+                         )
+                         check(registry.generation == generation && registry[source] === provider) { "音源状态已变化" }
+                         require(result.items.all { it.id.sourceId == source }) { "search source identity mismatch" }
+                         Result.success(result)
+@@ -88,8 +112,16 @@
+         // Keep provider results distinct. Same-title tracks are not silently
+         // merged here because their rights/quality/account availability differ.
+         val pages = published.mapNotNull { (source, result) -> result.getOrNull()?.let { source to it } }.toMap()
+         val tracks = pages.values.flatMap { it.items }
++        // A successful terminal page bounds future forward requests, not back navigation.
++        // Failed sources remain eligible. Revisiting an end page that now reports more
++        // results removes its obsolete boundary.
++        pages.forEach { (source, result) ->
++            val end = exhausted[source]
++            if (!result.hasMore) exhausted[source] = minOf(page, end ?: page)
++            else if (end != null && page >= end) exhausted.remove(source)
++        }
+         SearchResult(
+             tracks = tracks,
+             // 失败文案在这里就收敛成**可上屏**的中文（`SearchErrorText`）：不再把
+             // `Throwable.message` 原样塞进模型 —— 那样英文技术串会一路漂到搜索页的红字里。
+@@ -97,8 +129,11 @@
+                 result.exceptionOrNull()?.let { SearchFailure(source, SearchErrorText.of(it, "搜索失败")) }
+             },
+             aggregated = TrackAggregation.aggregate(tracks),
+             pages = pages,
++            pagination = if (registry.generation == generation)
++                Pagination(paginationIdentity, normalized, sources.toSet(), pageSize, generation, exhausted.toMap())
++            else null,
+         )
+     }
+-
++
+     data class AggregationResult(
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -134,8 +134,9 @@
+ import com.lladlam.melox.core.music.model.MusicTrack
+ import com.lladlam.melox.core.music.provider.AlbumCapability
+ import com.lladlam.melox.core.music.provider.ArtistCapability
+ import com.lladlam.melox.core.network.LxMiguCatalog
++import com.lladlam.melox.core.network.lxSearchQuery
+ import com.lladlam.melox.core.music.provider.CatalogSearchCapability
+ import com.lladlam.melox.core.music.provider.HomeFeedCapability
+ import com.lladlam.melox.core.music.provider.MeloXMusicProviders
+ import com.lladlam.melox.core.music.provider.loadAllPlaylistTracks
+@@ -504,9 +505,10 @@
+     var searchSuggestions by remember(source, selectedPlugin, suggestionProvider, pluginGeneration, query, kind, unifiedEnabled, unifiedSources) {
+         mutableStateOf<List<String>>(emptyList())
+     }
+     LaunchedEffect(query, searchActive, source, kind, unifiedEnabled, unifiedSources, suggestionProvider, pluginGeneration) {
+-        val keyword = query.trim()
++        val rawKeyword = query.trim()
++        val keyword = lxSearchQuery(rawKeyword, kind, customPlugin = selectedPlugin != null)
+         val target = suggestionProvider
+         val capability = target?.takeIf {
+             it.supports(com.lladlam.melox.core.music.provider.MusicCapability.Search)
+         } as? SearchCapability
+@@ -535,9 +537,9 @@
+             if (lxItems.isNotEmpty() || tipTarget?.allowFallback == false || capability == null) lxItems
+             else capability.searchSongs(keyword, pageSize = 8).items.map { it.title }.distinct().take(8)
+         }
+             .onSuccess {
+-                if (query.trim() == keyword && searchActive && (selectedPlugin == null || target != null &&
++                if (query.trim() == rawKeyword && searchActive && (selectedPlugin == null || target != null &&
+                         providerRegistry.generation == pluginGeneration && providerRegistry[target.sourceId] === target)) searchSuggestions = it
+             }
+             .onFailure { searchSuggestions = emptyList() }
+     }
+@@ -555,10 +557,13 @@
+     var providerAlbums by rememberRetainedPageState(source) { mutableStateOf<List<MusicAlbumSummary>>(emptyList()) }
+     var providerArtists by rememberRetainedPageState(source) { mutableStateOf<List<MusicArtistSummary>>(emptyList()) }
+     var providerRecommendations by rememberRetainedPageState(source) { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
+     var unifiedFailures by remember(source, songRoute, songScope, scopeGeneration) { mutableStateOf<List<UnifiedMusicService.SearchFailure>>(emptyList()) }
+-    var providerSearchPage by rememberRetainedPageState(source, kind, query, unifiedSources, selectedPlugin) { mutableStateOf(1) }
+-    var providerSearchHasMore by rememberRetainedPageState(source, kind, query, songRoute, songScope, scopeGeneration) { mutableStateOf(false) }
++    var providerSearchPage by rememberRetainedPageState(source, kind, query, unifiedEnabled, unifiedSources, selectedPlugin, pluginGeneration) { mutableStateOf(1) }
++    var providerSearchHasMore by rememberRetainedPageState(source, kind, query, unifiedEnabled, songRoute, songScope, pluginGeneration, selectedPlugin) { mutableStateOf(false) }
++    var unifiedPagination by rememberRetainedPageState(source, kind, query, songRoute, songScope, scopeGeneration, searchTrigger, selectedPlugin) {
++        mutableStateOf<UnifiedMusicService.Pagination?>(null)
++    }
+     var media by rememberRetainedPageState(source) { mutableStateOf<List<MeloXSearchMediaItem>>(emptyList()) }
+     var recommendations by rememberRetainedPageState(source) { mutableStateOf<List<NeteasePlaylistSummary>>(emptyList()) }
+     var categoryTitle by rememberSaveable(source) { mutableStateOf<String?>(null) }
+     var categoryPlaylists by rememberRetainedPageState(source) { mutableStateOf<List<NeteasePlaylistSummary>>(emptyList()) }
+@@ -580,7 +585,10 @@
+     var error by remember(source) { mutableStateOf<String?>(null) }
+     var selectedActionSong by rememberRetainedPageState(source) { mutableStateOf<SearchSong?>(null) }
+     val launchRequest = MeloXSearchLaunchBus.request
+     var loadedSearch by rememberRetainedPageState(source) { mutableStateOf<List<Any?>?>(null) }
++    // A previous success must not suppress a new request after its visible rows were replaced.
++    // Independently retain whether navigation tabs have already appeared.
++    var searchCompleted by rememberRetainedPageState(source, selectedPlugin) { mutableStateOf(false) }
+-
++
+     val visibleSongs = songs
+     val visibleProviderSongs = providerSongs
+@@ -604,8 +612,9 @@
+     LaunchedEffect(launchRequest, source, selectedPlugin) {
+         launchRequest?.let { request ->
+             query = request.query
+             queryField = TextFieldValue(request.query)
++            providerSearchPage = 1
+             searchActive = false
+             skipSearchDebounce = selectedPlugin == null
+             searchTrigger += 1
+             kind = request.kind.takeIf { it in availableKinds } ?: MeloXSearchKind.Songs
+@@ -642,14 +651,17 @@
+         if (loadedSearch == requestKey) {
+             loading = false
+             return@LaunchedEffect
+         }
++        // Invalidate before touching result rows: a failing or cancelled request
++        // must not make back-navigation treat the old page as still loaded.
++        loadedSearch = null
+         providerSearchHasMore = false
+         if (songRoute == SubmittedSongSearchRoute.PluginBrowser) {
+             loading = false
+             return@LaunchedEffect
+         }
+-        val keyword = query.trim()
++        val keyword = lxSearchQuery(query, kind, customPlugin = selectedPlugin != null)
+         if (keyword.isBlank()) {
+             songs = emptyList()
+             providerSongs = emptyList()
+             providerPlaylists = emptyList()
+@@ -660,12 +672,17 @@
+             error = null
+             loading = false
+             return@LaunchedEffect
+         }
++        loading = true
++        error = null
++        if (kind == MeloXSearchKind.Songs) {
++            songs = emptyList()
++            providerSongs = emptyList()
++            unifiedFailures = emptyList()
++        }
+         if (!skipSearchDebounce) delay(1500)
+         skipSearchDebounce = false
+-        loading = true
+-        error = null
+-
++
+         val linkedId = linkedSongId.takeIf { miguKeyword == null }
+         if (linkedId != null) {
+             providerSongs = emptyList()
+@@ -677,7 +694,8 @@
+                     kind = MeloXSearchKind.Songs
+                 }
+                 .onFailure { error = it.message ?: "无法读取歌曲链接" }
+             loading = false
++            searchCompleted = true
+             if (error == null) loadedSearch = requestKey
+             return@LaunchedEffect
+         }
+@@ -715,13 +733,15 @@
+                                 query = keyword,
+                                 sources = unifiedSources,
+                                 page = providerSearchPage,
+                                 pageSizePerProvider = 25,
++                                previous = unifiedPagination,
+                             )
+                             result to com.lladlam.melox.core.music.provider.lxSearchOrder(keyword, result.tracks)
+                         }
+                     }.onSuccess { (result, ranked) ->
+                         providerSongs = ranked
++                        unifiedPagination = result.pagination
+                         unifiedFailures = result.failures
+                         providerSearchHasMore = result.pages.values.any { it.hasMore }
+                     }.onFailure { failure ->
+                         providerSongs = emptyList()
+@@ -815,7 +835,8 @@
+                         .onFailure { error = it.message ?: "搜索失败" }
+                 }
+             }
+         }
++        searchCompleted = true
+         if (error == null) loadedSearch = requestKey
+         loading = false
+     }
+@@ -904,9 +925,13 @@
+     }
+     var backActionConsumed by remember { mutableStateOf(SearchBackAction.SwitchToHome) }
+     LaunchedEffect(backClearSignal.value, backActionConsumed) {
+         val action = backClearSignal.value
+-        if (action == SearchBackAction.SwitchToHome || action == backActionConsumed) return@LaunchedEffect
++        if (action == SearchBackAction.SwitchToHome) {
++            backActionConsumed = action
++            return@LaunchedEffect
++        }
++        if (action == backActionConsumed) return@LaunchedEffect
+         backActionConsumed = action
+         when (action) {
+             SearchBackAction.ClearOverlay -> {
+                 podcastDiscovery = false
+@@ -917,8 +942,9 @@
+                 error = null
+             }
+             SearchBackAction.ClearQuery -> {
+                 query = ""
++                queryField = TextFieldValue("")
+                 skipSearchDebounce = false
+                 searchTrigger += 1
+             }
+             SearchBackAction.SwitchToHome -> Unit
+@@ -1010,12 +1036,12 @@
+                 //     ② 又把 `!loading && hasResults` 一起要求 ⇒ 空结果 / 出错 / 加载中一律不显示。
+                 //   两者叠加 ⇒ 只要切到一个「没有内容」的分类，栏就被掐掉，而栏是唯一入口 ⇒ 永久卡死。
+                 //   新判据只回答「现在是不是二级结果态、且第一轮搜索有没有回来」：
+                 //     · 刚进二级、第一轮还在加载 ⇒ 不显示（保留原有「结果出来才出现」的入场观感）；
+-                //     · 之后只要完成过一轮（`loadedSearch` 非空）或已出错 ⇒ 恒显示，
++                //     · 之后只要完成过一轮（searchCompleted）或已出错 ⇒ 恒显示，
+                 //       切换分类的 loading 期也不再隐藏（否则那 1.5s 里同样切不回去）。
+                 val showScopes = titleHidden && !searchActive && selectedPlugin == null &&
+-                    (loadedSearch != null || error != null)
++                    (searchCompleted || error != null)
+                 val fixedTopHeight = searchStatusBarTop + 18.dp + searchControlHeight +
+                     if (showScopes) scopesHeight else 0.dp
+-
++
+                 // 搜索框块（唯一实现）。[@fieldBackdrop] 决定采样哪一层：
+@@ -1055,8 +1081,9 @@
+                                 if (keyword.isNotBlank()) {
+                                     recordHistory(keyword)
+                                     query = keyword
+                                     queryField = TextFieldValue(keyword)
++                                    providerSearchPage = 1
+                                     skipSearchDebounce = true
+                                     searchTrigger += 1
+                                 }
+                                 searchActive = false
+@@ -1168,8 +1195,9 @@
+                             if (keyword.isNotBlank()) {
+                                 recordHistory(keyword)
+                                 query = keyword
+                                 queryField = TextFieldValue(keyword)
++                                providerSearchPage = 1
+                                 skipSearchDebounce = true
+                                 searchTrigger += 1
+                             }
+                             searchActive = false
+@@ -1232,8 +1260,15 @@
+                     TextButton(
+                         enabled = !loading && providerSearchPage > 1,
+                         onClick = {
+                             skipSearchDebounce = true
++                            loading = true
++                            loadedSearch = null
++                            error = null
++                            songs = emptyList()
++                            providerSongs = emptyList()
++                            unifiedFailures = emptyList()
++                            providerSearchHasMore = false
+                             providerSearchPage--
+                             scope.launch { resultListState.scrollToItem(0) }
+                         },
+                     ) { Text(stringResource(R.string.search_previous_page)) }
+@@ -1241,8 +1276,15 @@
+                     TextButton(
+                         enabled = !loading && providerSearchHasMore,
+                         onClick = {
+                             skipSearchDebounce = true
++                            loading = true
++                            loadedSearch = null
++                            error = null
++                            songs = emptyList()
++                            providerSongs = emptyList()
++                            unifiedFailures = emptyList()
++                            providerSearchHasMore = false
+                             providerSearchPage++
+                             scope.launch { resultListState.scrollToItem(0) }
+                         },
+                     ) { Text(stringResource(R.string.search_next_page)) }
+@@ -1281,8 +1323,9 @@
+                         LxMiguCatalog.suggestion(query) else null,
+                     onHistoryClick = { word ->
+                         query = word
+                         queryField = TextFieldValue(word)
++                        providerSearchPage = 1
+                         recordHistory(word)
+                         skipSearchDebounce = true
+                         searchTrigger += 1
+                         searchActive = false
+@@ -1299,8 +1342,9 @@
+                     },
+                     onSuggestionClick = { word ->
+                         query = word
+                         queryField = TextFieldValue(word)
++                        providerSearchPage = 1
+                         recordHistory(word)
+                         skipSearchDebounce = true
+                         searchTrigger += 1
+                         searchActive = false

@@ -86,7 +86,7 @@ internal fun lxTipSearchTarget(
     unifiedSources: Set<SourceId>,
 ): LxTipSearchTarget? {
     if (selectedPlugin != null) return null
-    val trimmed = query.trim()
+    val trimmed = lxSearchQuery(query, kind, customPlugin = false)
     if (trimmed.isEmpty()) return null
     if (kind == MeloXSearchKind.Songs) {
         val miguQuery = LxMiguCatalog.keyword(trimmed)
