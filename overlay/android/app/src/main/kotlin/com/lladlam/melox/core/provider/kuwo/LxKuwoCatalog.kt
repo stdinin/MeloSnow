@@ -20,8 +20,7 @@ internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObjec
     private suspend fun raw(url: HttpUrl): String = runInterruptible(Dispatchers.IO) {
         http.newCall(Request.Builder().url(url).build()).execute().use {
             if (!it.isSuccessful) throw IOException("LX kw HTTP " + it.code)
-            val value = it.body.string().trimStart()
-            if (value.startsWith("{'")) KuwoJsonNormalizer.normalize(value) else value
+            kwDecodePayload(it.body)
         }
     }
 
@@ -54,8 +53,9 @@ internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObjec
     suspend fun search(kind: String, query: String, page: Int, size: Int): JSONObject {
         require(kind in setOf("playlist", "album", "artist"))
         if (query.isBlank()) return JSONObject().put("TOTAL", 0).put("abslist", org.json.JSONArray())
-        return read(kwWindow("https://search.kuwo.cn/r.s?rformat=json&encoding=utf8&ver=mbox&plat=pc", page, size)
-            .addQueryParameter("all", query.trim()).addQueryParameter("ft", kind).build())
+        val url = kwWindow("https://search.kuwo.cn/r.s?rformat=json&encoding=utf8&ver=mbox&plat=pc", page, size)
+            .addQueryParameter("all", query.trim()).addQueryParameter("ft", kind).build()
+        return kwSearchResult { read(url) }
     }
 
     suspend fun chart(row: MusicRankingSummary, page: Int, size: Int): MusicPage<MusicTrack> {
@@ -204,7 +204,7 @@ internal fun kwPlaylistPage(rows: org.json.JSONArray, page: Int, size: Int, coun
 }
 
 internal fun <T : Any> kwResults(data: JSONObject, page: Int, size: Int, parse: (JSONObject) -> T?): MusicPage<T> {
-    val rows = data.getJSONArray("abslist")
+    val rows = kwSearchRows(data)
     val items = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.let(parse) }
     val total = data.optLong("TOTAL", -1L).takeIf { it >= 0L }
     return MusicPage(items, page, size, total, rows.length() > 0 &&

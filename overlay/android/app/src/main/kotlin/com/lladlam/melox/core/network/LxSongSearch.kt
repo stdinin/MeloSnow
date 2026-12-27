@@ -2,7 +2,9 @@ package com.lladlam.melox.core.network
 
 import com.lladlam.melox.core.music.model.MusicPage
 import com.lladlam.melox.core.music.model.MusicTrack
-import com.lladlam.melox.core.provider.kuwo.KuwoJsonNormalizer
+import com.lladlam.melox.core.provider.kuwo.kwDecodeResponse
+import com.lladlam.melox.core.provider.kuwo.kwSearchResult
+import com.lladlam.melox.core.provider.kuwo.kwSearchRows
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import okhttp3.CookieJar
@@ -29,12 +31,11 @@ internal class LxSongSearch(client: OkHttpClient, private val platform: String) 
             val term = query.trim()
             if (term.isEmpty()) return@runInterruptible MusicPage<MusicTrack>(emptyList(), index, limit, 0L)
             val request = lxSearchRequest(platform, term, index, limit)
-            val response = http.newCall(request).execute().use {
+            fun readOnce(): JSONObject = http.newCall(request).execute().use {
                 if (!it.isSuccessful) throw IOException("LX $platform HTTP " + it.code)
-                val raw = it.body.string()
-                JSONObject(if (platform == "kw" && raw.trimStart().startsWith("{'"))
-                    KuwoJsonNormalizer.normalize(raw) else raw)
+                if (platform == "kw") kwDecodeResponse(it.body) else JSONObject(it.body.string())
             }
+            val response = if (platform == "kw") kwSearchResult(::readOnce) else readOnce()
             val (rows, total, count) = lxSearchRows(platform, response)
             val tracks = rows.mapNotNull(parse).distinctBy { it.id }
             MusicPage(tracks, index, limit, total, count > 0 &&
@@ -46,7 +47,8 @@ internal fun lxSearchRequest(platform: String, query: String, page: Int, limit: 
     require(page > 0 && limit in 1..50 && query.isNotBlank())
     val builder = Request.Builder()
     when (platform) {
-        "kw" -> builder.url("https://search.kuwo.cn/r.s?client=kt&ft=music&cluster=0&encoding=utf8&rformat=json&newver=1&vermerge=1&mobi=1&issubtitle=1"
+        "kw" -> builder.url(("https://search.kuwo.cn/r.s?client=kt&ft=music&cluster=0&encoding=utf8&rformat=json&newver=1&vermerge=1&mobi=1&issubtitle=1" +
+            "&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&strategy=2012")
             .toHttpUrl().newBuilder().addQueryParameter("all", query)
             .addQueryParameter("pn", (page-1).toString()).addQueryParameter("rn", limit.toString()).build())
         "kg" -> builder.url("https://songsearch.kugou.com/song_search_v2?userid=0&clientver=&platform=WebFilter&filter=2&iscorrection=1&area_code=1"
@@ -72,8 +74,8 @@ internal fun lxSearchRows(platform: String, root: JSONObject): Triple<List<JSONO
     val total: Long
     when (platform) {
         "kw" -> {
-            list = root.getJSONArray("abslist")
             total = root.optLong("TOTAL", -1L)
+            list = kwSearchRows(root)
         }
         "kg" -> {
             if (root.optInt("error_code", 0) != 0) throw IOException("LX kg 搜索失败")

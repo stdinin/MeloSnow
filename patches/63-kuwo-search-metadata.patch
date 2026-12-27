@@ -1,0 +1,21 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoApiClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoApiClient.kt
+@@ -157,12 +157,15 @@
+         val title = decodeHtmlEntities(item.optString("SONGNAME").ifBlank { item.optString("NAME") }).ifBlank { "未知歌曲" }
+         val rawArtist = item.optString("ARTIST")
+         val artistNames = decodeHtmlEntities(rawArtist)
+-            .split(Regex("\\s*(?:、|/|&|,|;|；)\\s*"))
++            .split('、', '&')
+             .map(String::trim)
+             .filter(String::isNotBlank)
+             .ifEmpty { listOf("未知歌手") }
+-        val albumName = decodeHtmlEntities(item.optString("ALBUM")).takeIf(String::isNotBlank)
+-        val albumId = item.optString("ALBUMID").takeIf(String::isNotBlank)
++        val rawAlbumId = item.optString("ALBUMID")
++        val albumName = decodeHtmlEntities(item.optString("ALBUM")).takeIf {
++            rawAlbumId != "0" && it.isNotBlank() && it != "null"
++        }
++        val albumId = rawAlbumId.takeIf { it.toLongOrNull()?.let { id -> id > 0L } == true }
+         val durationSeconds = item.optString("DURATION").toLongOrNull()?.takeIf { it > 0L }
+         val artwork = normalizeAlbumArtwork(item.optString("web_albumpic_short"))
+         val quality = kuwoSearchQuality(item)

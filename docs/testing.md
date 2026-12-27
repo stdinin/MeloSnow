@@ -41,3 +41,7 @@
 - 新增 LxWyCatalogTest 4 项、LxSongSearchTest 2 项、MeloSnowLxPolicyTest 4 项全部通过。修复早期的占位歌词和请求失败回退后，原有 NeteaseLyricsFallbackTest 5 项通过。未移除原有用例。
 - 跳过项分别来自 JapaneseG2pGoldenTest、PackagedLoginTest、PluginManagerTest、QQMusicRichLyricsIntegrationTest、BsPatchTest。未据此认定在线请求通过。
 - app-arm64-v8a-debug.apk 为调试版，68989303 字节。SHA-256 为 7a800336ab99dd97fbfd05f5f53dfea664597cacb5bab965515a756fa2cef166。构建机调试签名不保证跨运行覆盖安装，未配置固定发布签名。
+
+### 酷我搜索元数据回归
+
+新增 LxKuwoSearchMetadataTest 的七项离线用例，覆盖公开请求参数、UTF-8 与引号、有限重试、空页、歌手和专辑字段、音质提示。测试均使用合成响应；未请求真实音频。补丁应用检查通过，JVM 与 APK 构建结果以关联的 Android 工作流为准。
