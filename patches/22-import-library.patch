@@ -1,0 +1,88 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
+@@ -212,6 +212,7 @@
+ import com.lladlam.melox.core.music.provider.MeloXLegacyUiBridge
+ import com.lladlam.melox.core.music.provider.MeloXMusicProviders
+ import com.lladlam.melox.core.music.provider.MeloXUnifiedFavorites
++import com.lladlam.melox.core.music.provider.ImportedPlaylists
+ import com.lladlam.melox.core.music.provider.loadAllPlaylistTracks
+ import com.lladlam.melox.core.music.provider.AlbumCapability
+ import com.lladlam.melox.core.music.provider.ArtistCapability
+@@ -670,6 +671,15 @@
+ 
+     // The app-owned playlist can change from any source's song menu. Refresh
+     // the injected Library row and its count without a network round trip.
++    val importedRows by androidx.compose.runtime.produceState<List<NeteasePlaylistSummary>>(
++        emptyList(), source, ImportedPlaylists.revision,
++    ) {
++        value = if (source != MusicSource.Local) emptyList() else withContext(Dispatchers.IO) {
++            ImportedPlaylists.list(appContext).map { row ->
++                MeloXLegacyUiBridge.playlist(row).copy(isMeloXLocal = true)
++            }
++        }
++    }
+     val unifiedFavoritesRevision = MeloXUnifiedFavorites.revision
+     LaunchedEffect(unifiedFavoritesRevision, source) {
+         val base = snapshot ?: if (source == MusicSource.Netease && !session.isLoggedIn) {
+@@ -885,7 +895,7 @@
+                                     .padding(horizontal = if (window.supportsTwoPane) window.gutter else 0.dp),
+                             ) {
+ 
+-                                if (errorMessage != null && snapshot == null) {
++                                if (errorMessage != null && snapshot == null && importedRows.isEmpty()) {
+                                     Box(
+                                         modifier = Modifier.fillMaxSize(),
+                                         contentAlignment = Alignment.Center,
+@@ -935,8 +945,9 @@
+                                             )
+                                         }
+                                     }
+-                                    val filteredPlaylists = remember(data.playlists, libraryQuery) {
+-                                        data.playlists.filter { playlist ->
++                                    val filteredPlaylists = remember(data.playlists, libraryQuery, importedRows, source) {
++                                        val imports = if (source == MusicSource.Local) importedRows else emptyList()
++                                        (imports + data.playlists).filter { playlist ->
+                                             librarySearchMatches(
+                                                 libraryQuery,
+                                                 playlist.name,
+@@ -2899,6 +2910,7 @@
+         }
+     }
+     val providerPlaylist = initialPlaylist.providerPlaylist
++    val imported = providerPlaylist?.takeIf { initialPlaylist.isMeloXLocal && ImportedPlaylists.owns(it) }
+     val providerSyncCandidate = remember(providerPlaylist?.id?.sourceId, initialPlaylist.isMeloXLocal, appContext) {
+         providerPlaylist?.takeUnless { initialPlaylist.isMeloXLocal }?.let { backing ->
+             MeloXMusicProviders.create(appContext)[backing.id.sourceId] as? PlaylistSyncCapability
+@@ -3075,7 +3087,9 @@
+         if (initialPlaylist.isMeloXLocal) {
+             try {
+                 val unified = withContext(Dispatchers.IO) {
+-                    MeloXUnifiedFavorites.tracks(appContext).map(MeloXLegacyUiBridge::track)
++                    val rows = if (imported != null) ImportedPlaylists.tracks(appContext, imported)
++                        else MeloXUnifiedFavorites.tracks(appContext)
++                    rows.map(MeloXLegacyUiBridge::track)
+                 }
+                 detail = NeteasePlaylistDetail(initialPlaylist.copy(trackCount = unified.size), unified)
+                 detailLoaded = true
+@@ -3204,7 +3218,11 @@
+         }
+     }
+ 
+-    val favoritesRevision = if (initialPlaylist.isMeloXLocal) MeloXUnifiedFavorites.revision else null
++    val favoritesRevision = when {
++        imported != null -> ImportedPlaylists.revision
++        initialPlaylist.isMeloXLocal -> MeloXUnifiedFavorites.revision
++        else -> null
++    }
+     LaunchedEffect(initialPlaylist.id, providerPlaylist?.id, providedSongs, favoritesRevision) {
+         if (initialPlaylist.isMeloXLocal) {
+             refreshPlaylist()
+@@ -4147,7 +4165,7 @@
+                                 val memberOnly = providerMemberOnly?.takeIf { playlist?.isEditable == true && member != null }
+                                 val canRemove = song.providerTrack != null &&
+                                     (sync !is PlaylistRemoveMemberCapability || sync.allowsUniqueTrackRemovalWithoutMembers || member != null)
+-                                if (initialPlaylist.isMeloXLocal && song.providerTrack != null) {
++                                if (imported != null) null else if (initialPlaylist.isMeloXLocal && song.providerTrack != null) {
+                                     MeloXSwipeAction(context.getString(R.string.library_remove_song), MeloXSymbol.Trash, Color(0xFFFF3B30)) {
+                                         MeloXUnifiedFavorites.remove(appContext, requireNotNull(song.providerTrack))
+                                     }
