@@ -1,0 +1,47 @@
+package com.lladlam.melox.playback
+
+import com.lladlam.melox.core.audio.MeloXPlaybackUnavailableException
+import com.lladlam.melox.core.music.model.MusicSource
+import org.junit.Assert.*
+import org.junit.Test
+
+class MeloSnowLxPolicyTest {
+    private val policy = MeloSnowLxPolicy
+
+    @Test fun protectsLocalAndUnsupportedSources() {
+        assertFalse(policy.handles(MusicSource.Local))
+        assertFalse(policy.handles(MusicSource.Jellyfin))
+        assertFalse(policy.handles(null))
+        listOf(MusicSource.Netease, MusicSource.Kuwo, MusicSource.Kugou, MusicSource.KugouLite, MusicSource.QQMusic)
+            .forEach { assertTrue(policy.handles(it)) }
+    }
+
+    @Test fun neverOverridesAuthorization() {
+        assertThrows(MeloXPlaybackUnavailableException::class.java) { policy.requireConsent(false, false) }
+        assertThrows(MeloXPlaybackUnavailableException::class.java) { policy.requireConsent(true, true) }
+        policy.requireConsent(true, false)
+    }
+
+    @Test fun onlyAcceptsWebMediaAndSafeHeaders() {
+        assertNull(policy.url("file:///sdcard/example"))
+        assertNull(policy.url("https://"))
+        assertNull(policy.url("https://user@example.org/path"))
+        assertEquals("https://example.org/a", policy.url(" https://example.org/a "))
+        val result = policy.headers(mapOf("Referer" to "https://example.org/",
+            "Host" to "example.com", "Cookie" to "private", "Range" to "bytes=1-",
+            "User-Agent" to "bad\r\nInjected: 1", "Authorization" to "private"))
+        assertEquals(mapOf("referer" to "https://example.org/"), result)
+    }
+
+    @Test fun mediaKeySeparatesScriptsQualityHeadersAndPolicy() {
+        val row = LxUserPlaybackResult("one", "https://example.org/media", sourceQuality = "128k")
+        val scope = policy.cacheScope(true, false, "one|two")
+        val key = policy.mediaKey(scope, row)
+        assertFalse(key.contains("example"))
+        assertNotEquals(key, policy.mediaKey(scope, row.copy(sourceId = "two")))
+        assertNotEquals(key, policy.mediaKey(scope, row.copy(sourceQuality = "320k")))
+        assertNotEquals(key, policy.mediaKey(scope, row.copy(requestHeaders = mapOf("accept" to "audio/*"))))
+        assertNotEquals(key, policy.mediaKey(policy.cacheScope(true, false, "two|one"), row))
+        assertNotEquals(key, policy.mediaKey(policy.cacheScope(false, false, "one|two"), row))
+    }
+}

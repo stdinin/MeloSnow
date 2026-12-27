@@ -1,0 +1,51 @@
+package com.lladlam.melox.playback
+
+import com.lladlam.melox.core.audio.MeloXPlaybackUnavailableException
+import com.lladlam.melox.core.music.model.MusicSource
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.Locale
+
+internal object MeloSnowLxPolicy {
+    const val ttlMs = 120_000L
+
+    fun handles(source: MusicSource?) = when (source) {
+        MusicSource.Netease, MusicSource.QQMusic, MusicSource.Kuwo,
+        MusicSource.Kugou, MusicSource.KugouLite -> true
+        else -> false
+    }
+
+    fun requireConsent(enabled: Boolean, membershipOnly: Boolean) {
+        if (!enabled) throw MeloXPlaybackUnavailableException("请先在设置中授权并导入洛雪音源")
+        if (membershipOnly) throw MeloXPlaybackUnavailableException("仅限会员补源与当前仅用洛雪的策略冲突，未调用音源")
+    }
+
+    // Never forward account cookies, authorization, hop-by-hop or byte-range headers.
+    private val allowed = setOf("user-agent", "referer", "origin", "accept", "accept-language")
+    fun headers(raw: Any?): Map<String, String> {
+        val result = linkedMapOf<String, String>()
+        for ((key, value) in raw as? Map<*, *> ?: return emptyMap()) {
+            val name = (key as? String)?.lowercase(Locale.ROOT) ?: continue
+            if (name !in allowed || value !is String || value.length !in 1..2048) continue
+            if (value.all { it.code in 32..126 }) result[name] = value
+        }
+        return result
+    }
+
+    fun url(raw: Any?): String? {
+        val value = (raw as? String)?.trim() ?: return null
+        if (value.any { it.code < 32 } || !value.startsWith("http://") && !value.startsWith("https://")) return null
+        val url = value.toHttpUrlOrNull() ?: return null
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+        return url.toString()
+    }
+
+    fun cacheScope(enabled: Boolean, membershipOnly: Boolean, scripts: String) =
+        "lx-v1:$enabled:$membershipOnly:$scripts"
+
+    fun mediaKey(input: String, result: LxUserPlaybackResult): String {
+        val value = listOf(input, result.sourceId, result.sourceQuality, result.url,
+            result.requestHeaders.toSortedMap().toString()).joinToString("\u0000")
+        return "lx:" + java.security.MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+}

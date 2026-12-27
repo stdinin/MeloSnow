@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [baseline, debug]
+        mode: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["baseline","debug"]' || '["debug"]') }}
     steps:
       - uses: actions/checkout@v4
         with:

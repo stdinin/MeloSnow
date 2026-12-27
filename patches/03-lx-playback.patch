@@ -1,0 +1,272 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -206,7 +206,11 @@
+         }
+         val url = if (resolved is String) resolved else urlFrom(resolved)
+         Log.d(TAG, "action done source=$source result=${if (url.isNullOrBlank()) "empty" else "url"}")
+-        return url
++        val host = if (resolved is QuickJSObject) resolved.toMap() else resolved
++        val map = host as? Map<*, *> ?: return url
++        val nested = map["data"] as? Map<*, *>
++        val headers = map["headers"] ?: map["requestHeaders"] ?: nested?.get("headers") ?: nested?.get("requestHeaders")
++        return if (headers == null) url else mapOf("url" to url, "headers" to headers)
+     }
+ 
+     /** Returns the best quality this source declared through lx.send(inited, ...). */
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -135,7 +135,7 @@
+     private fun resolveUncached(track: MusicTrack, quality: AudioQualityTier): LxUserPlaybackResult? {
+         val title = track.title
+         val artist = track.artistText
+-        if (title.isBlank() || artist.isBlank()) return null
++        // An ID suffices on the original platform. Never match across platforms without metadata.
+         val origin = lxSourceCode(track.id.source) ?: return null
+         val supported = supportedLxSourceCodes()
+         if (supported.isEmpty()) return null
+@@ -144,7 +144,7 @@
+         // real platform ID instead of a NetEase numeric id reused as `songmid`.
+         val orderedSources = buildList {
+             add(origin)
+-            addAll(LX_ALL_SOURCES.filter { it != origin })
++            if (title.isNotBlank() && artist.isNotBlank()) addAll(LX_ALL_SOURCES.filter { it != origin })
+         }.filter { it in supported }
+         Log.d(
+             TAG,
+@@ -224,10 +224,10 @@
+             val resolved = runCatching {
+                 val runtime = LxUserRuntime.session(record.id, script)
+                 phase = "request"
+-                sourceCodes
++                sourceCodes.asSequence()
+                     .filter { runtime.supportsSource(it) && runtime.supportsAction(it, "musicUrl") }
+                     .flatMap { source ->
+-                        lxQualityFallbacks(lxQuality).map { requestedQuality ->
++                        lxQualityFallbacks(lxQuality).asSequence().map { requestedQuality ->
+                             source to runtime.qualityFor(source, requestedQuality)
+                         }
+                     }
+@@ -247,16 +247,17 @@
+                         }.onFailure {
+                             Log.w(TAG, "LX candidate failed script=${record.id} source=$source quality=$sourceQuality detail=${it.safeLogMessage()}")
+                         }.getOrNull()?.let { value ->
+-                            val url = when (value) {
++                            val url = MeloSnowLxPolicy.url(when (value) {
+                                 is String -> value
+                                 is Map<*, *> -> value["url"]?.toString()
+                                 else -> null
+-                            }?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
++                            })
+                             Log.d(TAG, "LX candidate result script=${record.id} source=$source quality=$sourceQuality url=${url != null}")
+                             url?.let {
+                                 LxUserPlaybackResult(
+                                     sourceId = record.id,
+                                     url = it,
++                                    requestHeaders = MeloSnowLxPolicy.headers((value as? Map<*, *>)?.get("headers")),
+                                     sourceQuality = sourceQuality,
+                                     actualQuality = lxQualityTier(sourceQuality),
+                                 )
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
+@@ -180,6 +180,8 @@
+         cookieHeader: String = cookieProvider(),
+     ): ResolvedRequest {
+         localSourceProvider(songId)?.let { return ResolvedRequest(it, report = PlaybackAudioReport(local = true)) }
++        if (!providerPlaybackEnabled(MusicSource.Netease)) throw IOException("网易云播放接口暂不可用")
++        MeloSnowLxPolicy.requireConsent(thirdPartySourcesEnabled(), thirdPartyOnlyForMembership())
+         val key = resolveKey(songId, quality, cookieHeader, fallbackRequest)
+         cached(key)?.let { return it }
+         recentFailure(key)?.let { throw it }
+@@ -194,56 +196,17 @@
+             }
+         }
+         return try {
+-            val resolved = try {
+-                val source = qualityClient.playbackSourceBlocking(
+-                    songId = songId,
+-                    requestedQuality = quality,
+-                )
+-                ResolvedRequest(
+-                    uri = Uri.parse(source.url),
+-                    report = PlaybackAudioReport(source.quality, source.bitrate, source.format),
+-                    expiresAtEpochMs = System.currentTimeMillis() + DEFAULT_NETEASE_URL_TTL_MS,
+-                )
+-            } catch (error: NeteasePlaybackUnavailableException) {
+-                // ── 音源替换链（2026-10-23 用户要求调整优先级）─────────────────────
+-                // ① LX 音源脚本（用户自行导入；一个都没导入时整层直接跳过）
+-                // ② 用户配置的解析接口（pyncmd / GD Studio 形态）——默认生效的那层
+-                // ③ 跨平台官方兜底（B站 → QQ音乐 → 酷狗 → 酷我）
+-                // 2026-10-24：设置里不再提供「MeloX 轻音源」内置入口，所以绝大多数形态下
+-                // 实际是 ② ③ 两层在工作，① 只在用户自己导入了脚本后才参与。
+-                // 把第三方源提到官方跨平台之前的依据：真机实测 QQ音乐对周杰伦整批返回
+-                // 104003「无播放权限」，官方那层在这个曲库上零产出；而咪咕能出 320k 原曲。
+-                // 每条第三方通道这次的结论；失败时随异常一起带给 UI。纯观测，不影响选源。
+-                val thirdPartyOutcomes = mutableListOf<PlaybackChannelOutcome>()
+-                val thirdParty = thirdPartyFallback(fallbackRequest) { thirdPartyOutcomes += it }
+-                if (thirdParty != null) {
+-                    thirdParty
+-                } else {
+-                    // 上游 0.7.0 的统一兜底链（跨平台官方严格匹配 → 已配置的第三方解析器
+-                    // CHKSZ / LX）。它排在本地裁决层之后：本地通道优先（上面的优先级决定），
+-                    // 上游新增的 CHKSZ 通道靠这一层才可达。
+-                    val fallbackOutcomes = mutableListOf<PlaybackChannelOutcome>()
+-                    val track = fallbackTrack(songId, fallbackRequest)
+-                    val fallback = track?.let {
+-                        fallbackChain.resolve(it, quality.toCommonTier(), membershipFailure = true) { diagnostics ->
+-                            fallbackOutcomes += diagnostics
+-                        }
+-                    }
+-                    if (fallback == null) throw withDiagnostics(error, thirdPartyOutcomes + fallbackOutcomes)
+-                    val tier = fallback.crossProvider?.actualQuality ?: fallback.thirdParty?.actualQuality
+-                    ResolvedRequest(
+-                        uri = Uri.parse(fallback.url),
+-                        report = PlaybackAudioReport(
+-                            actual = tier?.toMusicQuality(quality),
+-                            fallbackSource = fallback.crossProvider?.source,
+-                        ),
+-                        headers = fallback.requestHeaders,
+-                        expiresAtEpochMs = fallback.expiresAtEpochMs,
+-                        cacheIdentity = fallback.cacheIdentity,
+-                        nativeMediaCurrent = fallback.crossProvider?.nativeMediaCurrent,
+-                    )
+-                }
+-            }
++            val track = requireNotNull(fallbackTrack(songId, fallbackRequest))
++            val lx = lxUserPlayback?.resolve(track, quality.toCommonTier())
++                ?: throw MeloXPlaybackUnavailableException("已启用的洛雪音源均未返回有效链接")
++            if (key.fallbackIdentity != fallbackCacheIdentity()) throw IOException("音源已变更，请重新播放")
++            val resolved = ResolvedRequest(
++                uri = Uri.parse(lx.url),
++                headers = lx.requestHeaders,
++                cacheIdentity = MeloSnowLxPolicy.mediaKey(key.fallbackIdentity, lx),
++                expiresAtEpochMs = System.currentTimeMillis() + MeloSnowLxPolicy.ttlMs,
++                report = PlaybackAudioReport(actual = lx.actualQuality?.toMusicQuality(quality)),
++            )
+             synchronized(cacheLock) {
+                 recentFailures.remove(key)
+                 resolvedUris[key] = resolved
+@@ -283,16 +246,6 @@
+         }
+         val currentCookieHeader = cookieProvider()
+         val fallbackRequest = fallbackRequest(uri, songId, requestedQuality)
+-        if (usesReviewedPlayback() && providerPlaybackEnabled(MusicSource.Netease)) {
+-            localSourceProvider(songId)?.let { return dataSpec.withUri(it) }
+-            val track = MusicTrack(MusicResourceId(MusicSource.Netease, songId.toString()), uri.getQueryParameter(TITLE_QUERY).orEmpty(), emptyList(),
+-                durationMs = uri.getQueryParameter(DURATION_QUERY)?.toLongOrNull(),
+-                providerMetadata = ProviderTrackMetadata.Netease(songId))
+-            providerDelegate()?.resolveReviewedMedia(dataSpec, track, requestedQuality.toCommonTier(), purpose) { audio ->
+-                MusicQualityRuntime.publish(songId, uri.getQueryParameter(ENTRY_QUERY), requestedQuality,
+-                    PlaybackAudioReport(audio.actualQuality?.toMusicQuality(requestedQuality), audio.bitrate, audio.format))
+-            }?.let { return it }
+-        }
+         val resolved = resolveSongRequest(songId, requestedQuality, fallbackRequest, currentCookieHeader)
+         resolved.nativeMediaCurrent?.let { NativeMediaRequest(it).verify() }
+         Log.i(TAG, "Audio route: purpose=$purpose song=$songId requested=${requestedQuality.apiLevel} actual=${resolved.report.actual?.apiLevel}")
+@@ -327,7 +280,6 @@
+         if (uri.scheme != MELOX_SCHEME || uri.host != SONG_HOST) return uri
+         val songId = uri.lastPathSegment?.toLongOrNull() ?: return uri
+         localSourceProvider(songId)?.let { return it }
+-        if (usesReviewedPlayback()) return uri
+         val requestedQuality = MusicQuality.fromApiLevel(uri.getQueryParameter(QUALITY_QUERY))
+             ?: MusicQualityRuntime.selected
+         val currentCookieHeader = cookieProvider()
+@@ -344,7 +296,7 @@
+         val songId = uri.lastPathSegment?.toLongOrNull() ?: return
+         val quality = MusicQuality.fromApiLevel(uri.getQueryParameter(QUALITY_QUERY))
+             ?: MusicQualityRuntime.selected
+-        if (!usesReviewedPlayback()) resolveSongRequest(songId, quality, fallbackRequest(uri, songId, quality))
++        resolveSongRequest(songId, quality, fallbackRequest(uri, songId, quality))
+     }
+ 
+     /** 作废指定曲目的已缓存播放直链与失败冷却，供中途断流/过期自愈重连时强制拉取新链接。 */
+@@ -498,6 +450,7 @@
+      * 第三方解析器（CHKSZ / LX）也纳入 —— 换 CHKSZ key 同样必须让旧直链失效。
+      */
+     private fun fallbackCacheIdentity(): String = listOfNotNull(
++        MeloSnowLxPolicy.cacheScope(thirdPartySourcesEnabled(), thirdPartyOnlyForMembership(), lxUserPlayback?.cacheIdentity().orEmpty()),
+         crossProviderFallback?.cacheIdentity(),
+         thirdPartyCoordinator.cacheIdentity(),
+         thirdPartyResolver?.cacheIdentity(),
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
+@@ -83,6 +83,7 @@
+          * 缓存，否则重解析会立刻从 `BilibiliPlaybackResolver.resolved` 拿回同一条死链。
+          */
+         val fallbackRequest: CrossProviderFallbackRequest? = null,
++        val lxMediaKey: String? = null,
+         val actual: AudioQualityTier? = null,
+         val bitrate: Int? = null,
+         val format: String? = null,
+@@ -108,7 +109,7 @@
+         if (dynamicSource != null) return resolveDynamicRequest(dataSpec, dynamicSource, purpose)
+         val legacy = parseSource(uri)
+         val replacement = legacy?.let { ProviderPlaybackRuntime.legacyPlugin(SourceId.fromBuiltIn(it)) }
+-        if (legacy != null && replacement != null && providerPlaybackEnabled(legacy)) {
++        if (legacy != null && !MeloSnowLxPolicy.handles(legacy) && replacement != null && providerPlaybackEnabled(legacy)) {
+             val resource = uri.pathSegments.getOrNull(1)?.let(Uri::decode)
+                 ?.takeIf { LegacyPluginPlayback.forLegacy(legacy)?.accepts(it) == true }
+             if (resource != null) {
+@@ -140,7 +141,7 @@
+             .setHttpRequestHeaders(dataSpec.httpRequestHeaders + resolved.headers)
+             // Provider CDN URLs are short-lived. Do not reuse bytes cached for an earlier resolution.
+             // Some providers negotiate variants via headers on the same URL.
+-            .setKey(if (purpose == MediaReadPurpose.Analysis) "analysis:standard:${resolved.uri}" else resolved.uri.toString())
++            .setKey(resolved.lxMediaKey ?: if (purpose == MediaReadPurpose.Analysis) "analysis:standard:${resolved.uri}" else resolved.uri.toString())
+             // ⚠ 内置 provider 解析出的 CDN 直链不带任何 plugin 媒体授权上下文。若保留上游
+             //   dataSpec 里的 `PluginMediaRequest`，`PluginMediaDataSource` 会误判为 plugin
+             //   媒体而走 `mediaClient(credentialRequested=true)`，给 CDN 加上认证/Cookie 头
+@@ -415,6 +416,9 @@
+             throw IOException("${source.displayName} 播放接口已由远程兼容性配置临时关闭")
+         }
+         val quality = currentQuality(uri, purpose)
++        if (MeloSnowLxPolicy.handles(source)) {
++            MeloSnowLxPolicy.requireConsent(thirdPartySourcesEnabled(), thirdPartyOnlyForMembership())
++        }
+         val key = ResolveKey(uri.toString(), authKeyProvider(source), quality, fallbackIdentity())
+         val opened = resolvedUris.getOrResolve(key) resolve@{
+             val track = MusicTrack(
+@@ -430,25 +434,15 @@
+                 "artists=${track.artistText.take(60)} durationMs=${track.durationMs} metadata=${track.providerMetadata.javaClass.simpleName}")
+             Log.i(TAG, "Resolve start purpose=$purpose source=${source.storageValue} quality=${quality.name} thirdParty=${thirdPartySourcesEnabled()}")
+ 
+-            // ── 前置「替换」：第三方脚本优先（0.6.0 语义）────────────────────────
+-            // `c8465c2`（merge 上游 0.6.5）删掉了这一层，导致第三方脚本永远跑不到
+-            // （上一轮只恢复了「官方失败后才兜底」）。0.5.2 / 0.6.0 的正确语义是：
+-            //   非 Jellyfin + 启用第三方 + 非「仅会员兜底」→ 先在**官方解析之前**让
+-            //   LX 脚本试一把，拿到直链就直接用（替换官方音源）；失败才回落官方。
+-            // ⚠ `membershipFallbackOnly` 置真时跳过前置层（保持"只有会员歌才用第三方"）；
+-            //   但兜底层（subscription/版权）不受它限制 —— 见下方 thirdPartyFallbackOrThrow。
+-            val allowExternalResolver = source != MusicSource.Jellyfin && source != MusicSource.Local
+-            val lx = if (allowExternalResolver && thirdPartySourcesEnabled() && !thirdPartyOnlyForMembership()) {
+-                runCatching { lxUserPlayback?.resolve(track, quality) }
+-                    .onFailure { error ->
+-                        Log.w(TAG, "LX stage failed source=${source.storageValue} detail=${error.message.orEmpty()}")
+-                    }
+-                    .getOrNull()
+-            } else null
+-            if (lx != null) {
+-                Log.i(TAG, "Resolve success source=${source.storageValue} stage=lx script=${lx.sourceId}")
+-                val result = ResolvedRequest(Uri.parse(lx.url), lx.requestHeaders, actual = lx.actualQuality)
+-                return@resolve result
++            if (MeloSnowLxPolicy.handles(source)) {
++                val lx = lxUserPlayback?.resolve(track, quality)
++                    ?: throw MeloXPlaybackUnavailableException("已启用的洛雪音源均未返回有效链接")
++                if (key.fallbackIdentity != fallbackIdentity()) throw IOException("音源已变更，请重新播放")
++                return@resolve ResolvedRequest(
++                    uri = Uri.parse(lx.url), headers = lx.requestHeaders, actual = lx.actualQuality,
++                    expiresAtEpochMs = System.currentTimeMillis() + MeloSnowLxPolicy.ttlMs,
++                    lxMediaKey = MeloSnowLxPolicy.mediaKey(key.toString(), lx),
++                )
+             }
+ 
+             val provider = providers.require(source)
+@@ -679,7 +673,8 @@
+      * 解析接口地址后，LRU 里那条由旧通道产出的直链必须失效。
+      */
+     private fun fallbackIdentity(): String =
+-        "${fallbackChain.cacheIdentity()}|${thirdPartyCoordinator.cacheIdentity()}"
++        MeloSnowLxPolicy.cacheScope(thirdPartySourcesEnabled(), thirdPartyOnlyForMembership(), lxUserPlayback?.cacheIdentity().orEmpty()) +
++            "|${fallbackChain.cacheIdentity()}|${thirdPartyCoordinator.cacheIdentity()}"
+ 
+     private fun currentQuality(
+         uri: Uri,
