@@ -57,6 +57,17 @@ internal class LxQqCatalog(
         val result = songs(data, index, limit)
         MusicAlbumDetail(album, result.items, result.total, result.hasMore)
     }
+
+    suspend fun artist(artist: MusicArtistSummary, page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+        require(artist.id.source == MusicSource.QQMusic)
+        val index = page.coerceAtLeast(1)
+        val limit = size.coerceIn(1, 200)
+        val params = JSONObject().put("singerMid", artist.id.value).put("order", 1)
+            .put("begin", (index - 1L) * limit).put("num", limit)
+        val data = request("musichall.song_list_server", "GetSingerSongList", params)
+        val result = songs(data, index, limit)
+        MusicArtistDetail(artist, result.items, result.total, result.hasMore)
+    }
 }
 
 internal fun qqGuestClient(client: OkHttpClient) = client.newBuilder()

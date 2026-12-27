@@ -36,4 +36,17 @@ class LxQqCatalogTest {
         }
         assertEquals(false, client.album(MusicAlbumSummary(id("42"), "Album"), 1, 30).hasMore)
     }
+
+    @Test fun artistSecondPageUsesSingerMidAndNum() = runBlocking {
+        val client = catalog("""{"songList":[{"trackInfo":{"mid":"z"}}],"totalNum":31}""") {
+            assertEquals("GetSingerSongList", it.getString("method"))
+            val p = it.getJSONObject("param")
+            assertEquals("xyz", p.getString("singerMid"))
+            assertEquals(30, p.getInt("begin"))
+            assertEquals(30, p.getInt("num"))
+        }
+        val result = client.artist(MusicArtistSummary(id("xyz"), "Artist"), 2, 30)
+        assertEquals("z", result.tracks.single().id.value)
+        assertEquals(false, result.hasMore)
+    }
 }

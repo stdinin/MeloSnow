@@ -1,0 +1,11 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
+@@ -317,7 +317,7 @@
+         page: Int,
+         pageSize: Int,
+     ): MusicArtistDetail =
+-        guestCatalog.artistDetail(artist, page, pageSize) ?: catalog.artistDetail(artist, page, pageSize)
++        lxCatalog.artist(artist, page, pageSize)
+ 
+     private fun mergeFallbackAnnotations(
+         rich: LyricsDocument,
