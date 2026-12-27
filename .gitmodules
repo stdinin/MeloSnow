@@ -1,0 +1,4 @@
+[submodule "upstream/melox"]
+	path = upstream/melox
+	url = https://github.com/MeloX-Third/MeloX-Android.git
+	shallow = true
