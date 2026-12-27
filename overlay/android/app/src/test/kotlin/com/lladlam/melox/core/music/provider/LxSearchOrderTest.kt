@@ -1,0 +1,24 @@
+package com.lladlam.melox.core.music.provider
+
+import com.lladlam.melox.core.music.model.*
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class LxSearchOrderTest {
+    private fun song(source: MusicSource, name: String, id: String = "1") =
+        MusicTrack(MusicResourceId(source, id), name, listOf(MusicArtistRef(name = "示例")))
+    private val a = song(MusicSource.Kuwo, "Demo")
+    private val b = song(MusicSource.Kugou, "Demo")
+    private val live = song(MusicSource.Netease, "Demo (Live)")
+
+    @Test fun ranksBothQueryOrdersAndKeepsIndependentPlatformChoices() {
+        for (term in listOf("demo", " DEMO  示例 ", "示例 demo")) {
+            assertEquals(listOf(a, b, live), lxSearchOrder(term, listOf(live, a, b, a)))
+        }
+    }
+
+    @Test fun singleSourcePreservesOriginalRankAndDeduplicatesById() {
+        val other = song(MusicSource.Kuwo, "Demo (Live)", "2")
+        assertEquals(listOf(other, a), lxSearchOrder("Demo", listOf(other, a, a)))
+    }
+}

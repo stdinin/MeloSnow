@@ -1,0 +1,22 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -697,15 +697,16 @@
+                     songs = emptyList()
+                     searchCatch("搜索失败") {
+                         withContext(Dispatchers.IO) {
+-                            unifiedService.searchSourceIds(
++                            val result = unifiedService.searchSourceIds(
+                                 query = keyword,
+                                 sources = unifiedSources,
+                                 page = providerSearchPage,
+                                 pageSizePerProvider = 25,
+                             )
++                            result to com.lladlam.melox.core.music.provider.lxSearchOrder(keyword, result.tracks)
+                         }
+-                    }.onSuccess { result ->
+-                        providerSongs = result.aggregated.mapNotNull { it.recommendation?.track }.ifEmpty { result.tracks }
++                    }.onSuccess { (result, ranked) ->
++                        providerSongs = ranked
+                         unifiedFailures = result.failures
+                         providerSearchHasMore = result.pages.values.any { it.hasMore }
+                     }.onFailure { failure ->
