@@ -104,3 +104,8 @@ LxMiguCatalogTest 增加两项合成响应测试，覆盖封面正常化、缺�
 - 362e299：全角空格、不换行空格和混合空白导致跨平台搜索排序偏差。仅统一排序文本，保留原始标题及平台查询。[#90](https://github.com/stdinin/MeloSnow/actions/runs/52144909344) 包含上述三项。
 
 本机通过 bash build.sh prepare 和 git diff --check。独立 JVM 测试使用 Kotlin 2.1.20、JUnit 4.13.2、生成树模型、overlay 代码及临时 Android / Compose 桩，隔离编译 collectionCatalogId。ImportedPlaylistsTest、ImportedCollectionsTest、LxSearchOrderTest 合计 19 项通过。未验证设备界面、Android 文件写入、真实账号、在线音源或播放。全量测试与 APK 需以对应 Actions 产物为准。
+
+已下载并检查两次 Actions 归档。#89 共 1677 通过、5 跳过；#90（362e299）359 份 XML 共 1678 通过、5 跳过，均无失败或错误。#90 上述三组测试 19 项全部通过。
+
+- [#90 debug-results](https://github.com/stdinin/MeloSnow/actions/runs/52144909344/artifacts/17991586558) 的 SHA-256 与 GitHub 一致，值为 91b367d13b11b692f2e5a68ffb7a17e422a4839aa4571bbf1b2c2269b0b3b61d。
+- ZIP 与内层 arm64 debug APK 完整性通过。APK 共 69,166,191 字节，SHA-256 为 c1069e7c77b8a22a22397bd40e20846362908f11e82a0172c8356e737fa710f2。未验证安装或跨版本签名兼容性。
