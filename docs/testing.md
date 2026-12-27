@@ -73,3 +73,24 @@ LxMiguCatalogTest 增加两项合成响应测试，覆盖封面正常化、缺�
 ### LX 运行环境与双语歌词回归
 
 新增纯 JVM 加密/Base64、脚本识别、双语歌词合成用例与 Android 设备 JNI 互操作用例。补丁应用和差异检查通过；通过 Node 的 ArrayBuffer 模拟回调检查字节桥、高位字节、切片及二进制回调，但该模拟不等同 QuickJS/JNI 真机验证。Android JVM/APK 构建结果以关联 Android 工作流为准，设备用例仍待执行。未加载实际第三方脚本或音乐。
+
+## 2026-12-28 · LX 搜索与运行时集成验证
+
+以下八个提交分别在 GitHub Actions 完成 `testDebugUnitTest` 和 `assembleDebug`，验证通过后按顺序快进 main，每次重新读取远端提交号。当前验证的是代码提交 `4668ab2`。
+
+| 功能 | 提交 | Android CI | 结果 |
+| --- | --- | --- | --- |
+| 酷我 | [f0650ee](https://github.com/stdinin/MeloSnow/commit/f0650ee2d59a1fd7274ce924cf6f1733f705b90f) | [#73](https://github.com/stdinin/MeloSnow/actions/runs/52135225943) | 通过 |
+| 酷狗 | [07bc0d2](https://github.com/stdinin/MeloSnow/commit/07bc0d201fd687d179d656b4912a19672aef1b9a) | [#74](https://github.com/stdinin/MeloSnow/actions/runs/52135618984) | 通过 |
+| QQ 音乐 | [1b3f2d9](https://github.com/stdinin/MeloSnow/commit/1b3f2d960cb26e806a47d4ede9e4c64d8714dddf) | [#75](https://github.com/stdinin/MeloSnow/actions/runs/52136094083) | 通过 |
+| 网易云 | [8ca8a09](https://github.com/stdinin/MeloSnow/commit/8ca8a0914589de162c998771f92a038c08a6e0d1) | [#76](https://github.com/stdinin/MeloSnow/actions/runs/52136219078) | 通过 |
+| 咪咕 | [1c65aca](https://github.com/stdinin/MeloSnow/commit/1c65aca90c19cbf6607808049d1628eb39ba0a46) | [#77](https://github.com/stdinin/MeloSnow/actions/runs/52136310034) | 通过 |
+| 分页排序 | [79174e6](https://github.com/stdinin/MeloSnow/commit/79174e67382f280f82081e7260081028375f1324) | [#78](https://github.com/stdinin/MeloSnow/actions/runs/52136444401) | 通过 |
+| musicInfo | [84872e6](https://github.com/stdinin/MeloSnow/commit/84872e6cc7f125c678053a8d2707095cd35e9e47) | [#79](https://github.com/stdinin/MeloSnow/actions/runs/52136514459) | 通过 |
+| 运行时 | [4668ab2](https://github.com/stdinin/MeloSnow/commit/4668ab20fd92a6e8dc20449a14f4558856bf1447) | [#80](https://github.com/stdinin/MeloSnow/actions/runs/52136648875) | 通过 |
+
+最终 [构建 #80](https://github.com/stdinin/MeloSnow/actions/runs/52136648875) 的 debug-results 已下载检查：359 份 JUnit XML，共 1679 项，1674 通过、5 跳过、0 失败、0 错误。跳过项仍为 JapaneseG2pGoldenTest、PackagedLoginTest、PluginManagerTest、QQMusicRichLyricsIntegrationTest、BsPatchTest；本轮新增及扩展的搜索与运行时测试全部通过。
+
+- 归档 SHA-256 与 GitHub 摘要一致：`addb205877131a3ecfcfc8da3860a8c9cfcbf86c2fffed4d52307ab1bfd9afe0`；ZIP 及内层 APK 完整性检查通过。
+- arm64 debug APK 为 69,166,111 字节，SHA-256 `f2f3250fc7aa86662533b3235b8d64cb96035692a9e42491d324c5b2ff5e5635`。调试签名跨构建覆盖安装未验证。
+- 新增的 Android 设备 JNI 互操作用例未执行；未进行真机 UI、真实在线接口、第三方源脚本或实际播放验证。
