@@ -1,0 +1,75 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -134,6 +134,7 @@
+ import com.lladlam.melox.core.music.model.MusicTrack
+ import com.lladlam.melox.core.music.provider.AlbumCapability
+ import com.lladlam.melox.core.music.provider.ArtistCapability
++import com.lladlam.melox.core.network.LxMiguCatalog
+ import com.lladlam.melox.core.music.provider.CatalogSearchCapability
+ import com.lladlam.melox.core.music.provider.HomeFeedCapability
+ import com.lladlam.melox.core.music.provider.MeloXMusicProviders
+@@ -507,7 +508,7 @@
+         val capability = target?.takeIf {
+             it.supports(com.lladlam.melox.core.music.provider.MusicCapability.Search)
+         } as? SearchCapability
+-        if (!searchActive || keyword.isEmpty() || capability == null) {
++        if (!searchActive || keyword.isEmpty() || capability == null || LxMiguCatalog.keyword(keyword) != null) {
+             searchSuggestions = emptyList()
+             return@LaunchedEffect
+         }
+@@ -529,7 +530,8 @@
+     val linkedSongId = remember(query, selectedPlugin, source) {
+         if (selectedPlugin == null && source == MusicSource.Netease) parseSongLink(query.trim()) else null
+     }
+-    val songRoute = submittedSongSearchRoute(source, selectedPlugin != null, unifiedEnabled, unifiedSources, linkedSongId != null)
++    val miguKeyword = if (selectedPlugin == null && kind == MeloXSearchKind.Songs) LxMiguCatalog.keyword(query) else null
++    val songRoute = if (miguKeyword != null) SubmittedSongSearchRoute.CurrentProvider else submittedSongSearchRoute(source, selectedPlugin != null, unifiedEnabled, unifiedSources, linkedSongId != null)
+     // Never briefly display a prior whitelist's retained rows after changing participants.
+     val songScope = unifiedSources.takeIf { songRoute == SubmittedSongSearchRoute.ExactWhitelist }
+     val scopeGeneration = if (songScope != null) pluginGeneration else 0L
+@@ -650,7 +652,7 @@
+         loading = true
+         error = null
+ 
+-        val linkedId = linkedSongId
++        val linkedId = linkedSongId.takeIf { miguKeyword == null }
+         if (linkedId != null) {
+             providerSongs = emptyList()
+             unifiedFailures = emptyList()
+@@ -681,7 +683,17 @@
+                 providerPlaylists = emptyList()
+                 providerAlbums = emptyList()
+                 providerArtists = emptyList()
+-                if (songRoute == SubmittedSongSearchRoute.ExactWhitelist) {
++                if (miguKeyword != null) {
++                    songs = emptyList()
++                    providerSongs = emptyList()
++                    unifiedFailures = emptyList()
++                    searchCatch("咪咕搜索失败") {
++                        LxMiguCatalog.search(miguKeyword, providerSearchPage, 20)
++                    }.onSuccess {
++                        providerSongs = it.items
++                        providerSearchHasMore = it.hasMore
++                    }.onFailure { error = it.message ?: "咪咕搜索失败" }
++                } else if (songRoute == SubmittedSongSearchRoute.ExactWhitelist) {
+                     songs = emptyList()
+                     searchCatch("搜索失败") {
+                         withContext(Dispatchers.IO) {
+@@ -1333,7 +1345,7 @@
+                     },
+                     values = visibleProviderSongs,
+                     failures = unifiedFailures,
+-                    showSource = unifiedEnabled,
++                    showSource = unifiedEnabled || miguKeyword != null,
+                     // 🔴 2026-12-18：加载中且无结果 → 显示缓存圆弧；空结果 → 下拉歌曲区重新搜索。
+                     loading = loading,
+                     onRefresh = {
+@@ -2086,7 +2098,7 @@
+                     endAction = if (MeloXProviderDownloadStore.canDownload(providers, track.id.sourceId)) MeloXSwipeAction(stringResource(R.string.search_download_local), MeloXSymbol.Download, Color(0xFF0EA5E9)) {
+                         providerDownloads.start(track)
+                     } else null,
+-                    sourceLabel = track.id.sourceId.displayName.takeIf { showSource },
++                    sourceLabel = if (track.id.sourceId == LxMiguCatalog.source) "咪咕音乐" else track.id.sourceId.displayName.takeIf { showSource },
+                 )
+                 HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f))
+             }
