@@ -1,0 +1,19 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
+@@ -60,14 +60,14 @@
+     var playlists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
+     var imported by remember(source) { mutableStateOf<Set<MusicResourceId>>(emptySet()) }
+     var unfinished by remember(source) { mutableStateOf<Set<MusicResourceId>>(emptySet()) }
+-    var collectionMessage by remember(source, refresh) { mutableStateOf<String?>(null) }
++    var refresh by remember { mutableStateOf(0) }
++    var collectionMessage by remember(source, refresh, providerGeneration) { mutableStateOf<String?>(null) }
+     var checkpointFailed by remember(source) { mutableStateOf(false) }
+     var picker by remember { mutableStateOf<PlaylistMigration.Picker?>(null) }
+     var selectedPlaylists by remember { mutableStateOf<Set<MusicResourceId>>(emptySet()) }
+     var selectedTargets by remember { mutableStateOf<Set<SourceId>>(emptySet()) }
+     var loadFailed by remember { mutableStateOf(false) }
+     var loading by remember { mutableStateOf(false) }
+-    var refresh by remember { mutableStateOf(0) }
+     var results by remember { mutableStateOf<List<PlaylistMigration.Result>>(emptyList()) }
+     var task by remember { mutableStateOf<Job?>(null) }
+     var total by remember { mutableStateOf(0) }
