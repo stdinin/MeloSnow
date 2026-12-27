@@ -1,0 +1,81 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -79,10 +79,10 @@
+         }
+         val song = buildLxMusicInfo(track, sourceCode, AudioQualityTier.Standard.toLxQuality())
+         for (record in LxUserSourceStore.enabled(appContext)) {
+-            val script = LxUserSourceStore.script(appContext, record.id) ?: continue
+-            val result = runCatching {
++            val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull() ?: continue
++            val result = lxAttempt {
+                 val runtime = LxUserRuntime.session(record.id, script)
+-                if (!runtime.supportsAction(sourceCode, action)) return@runCatching null
++                if (!runtime.supportsAction(sourceCode, action)) return@lxAttempt null
+                 runtime.callAction(action, song + mapOf(
+                         "source" to sourceCode,
+                         "type" to "128k",
+@@ -119,7 +119,7 @@
+         val requestKey = "${track.id.source.storageValue}:${track.id.value}:${quality.name}:${cacheIdentity()}"
+         val pending = java.util.concurrent.CompletableFuture<LxUserPlaybackResult?>()
+         val existing = inFlight.putIfAbsent(requestKey, pending)
+-        if (existing != null) return runCatching { existing.get(45L, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
++        if (existing != null) return lxAttempt { existing.get(45L, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
+         return try {
+             val resolved = resolveUncached(track, quality)
+             pending.complete(resolved)
+@@ -203,11 +203,12 @@
+     private fun supportedLxSourceCodes(): Set<String> {
+         val supported = linkedSetOf<String>()
+         for (record in LxUserSourceStore.enabled(appContext)) {
+-            val script = LxUserSourceStore.script(appContext, record.id) ?: continue
+-            val runtime = runCatching { LxUserRuntime.session(record.id, script) }.getOrNull() ?: continue
+-            for (code in LX_ALL_SOURCES) {
+-                if (runtime.supportsSource(code) && runtime.supportsAction(code, "musicUrl")) supported += code
+-            }
++            val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull() ?: continue
++            val codes = lxAttempt {
++                val runtime = LxUserRuntime.session(record.id, script)
++                LX_ALL_SOURCES.filter { runtime.supportsSource(it) && runtime.supportsAction(it, "musicUrl") }
++            }.getOrNull() ?: continue
++            supported.addAll(codes)
+         }
+         return supported
+     }
+@@ -219,9 +220,9 @@
+     ): LxUserPlaybackResult? {
+         val lxQuality = quality.toLxQuality()
+         for (record in LxUserSourceStore.enabled(appContext)) {
+-            val script = LxUserSourceStore.script(appContext, record.id) ?: continue
++            val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull() ?: continue
+             var phase = "load"
+-            val resolved = runCatching {
++            val resolved = lxAttempt {
+                 val runtime = LxUserRuntime.session(record.id, script)
+                 phase = "request"
+                 sourceCodes.asSequence()
+@@ -235,7 +236,7 @@
+                     .mapNotNull { (source, sourceQuality) ->
+                         Log.d(TAG, "LX candidate script=${record.id} source=$source requested=$lxQuality actual=$sourceQuality")
+                         val candidateSong = buildLxMusicInfo(track, source, sourceQuality)
+-                        runCatching {
++                        lxAttempt {
+                             runtime.callAction(
+                                 "musicUrl",
+                                 candidateSong + mapOf(
+@@ -280,14 +281,14 @@
+     }
+ 
+     private fun searchMatchedProviderTrack(source: MusicSource, target: MusicTrack): MusicTrack? {
+-        val provider = runCatching { MeloXMusicProviders.create(appContext)[source] }.getOrNull() ?: return null
++        val provider = lxAttempt { MeloXMusicProviders.create(appContext)[source] }.getOrNull() ?: return null
+         val search = provider as? SearchCapability ?: return null
+         val queries = listOf(
+             "${target.title} ${target.artistText.substringBefore(" /")}".trim(),
+             target.title.trim(),
+         ).filter(String::isNotBlank).distinct()
+         for (query in queries) {
+-            val results = runCatching {
++            val results = lxAttempt {
+                 runBlocking(Dispatchers.IO) {
+                     withTimeoutOrNull(8_000L) {
+                         search.searchSongs(query, page = 1, pageSize = 20).items

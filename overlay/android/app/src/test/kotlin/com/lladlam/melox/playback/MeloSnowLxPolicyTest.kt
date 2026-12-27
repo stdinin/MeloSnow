@@ -44,4 +44,30 @@ class MeloSnowLxPolicyTest {
         assertNotEquals(key, policy.mediaKey(policy.cacheScope(true, false, "two|one"), row))
         assertNotEquals(key, policy.mediaKey(policy.cacheScope(false, false, "one|two"), row))
     }
+
+    @Test fun cancellationCannotStartAnotherScript() {
+        var tried = 0
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            for (index in 1..3) {
+                lxAttempt {
+                    tried++
+                    if (index == 1) throw java.io.IOException("unavailable")
+                    throw java.util.concurrent.CancellationException("next song")
+                }.getOrNull()
+            }
+        }
+        assertEquals(2, tried)
+    }
+
+    @Test fun interruptedWaitPreservesInterruptFlag() {
+        try {
+            assertThrows(InterruptedException::class.java) {
+                lxAttempt { throw java.util.concurrent.ExecutionException(InterruptedException()) }
+            }
+            assertTrue(Thread.currentThread().isInterrupted)
+            assertThrows(InterruptedException::class.java) { lxAttempt { fail("must stop") } }
+        } finally {
+            Thread.interrupted()
+        }
+    }
 }

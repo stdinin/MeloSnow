@@ -49,3 +49,22 @@ internal object MeloSnowLxPolicy {
             .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 }
+
+/** Only ordinary source failures may advance to another quality, script or provider. */
+internal inline fun <T> lxAttempt(block: () -> T): Result<T> {
+    if (Thread.currentThread().isInterrupted) throw InterruptedException("LX request interrupted")
+    return try {
+        Result.success(block())
+    } catch (e: Exception) {
+        val cause = if (e is java.util.concurrent.ExecutionException) e.cause ?: e else e
+        when (cause) {
+            is java.util.concurrent.CancellationException -> throw cause
+            is InterruptedException -> {
+                Thread.currentThread().interrupt()
+                throw cause
+            }
+            is Error -> throw cause
+        }
+        Result.failure(e)
+    }
+}
