@@ -9,11 +9,12 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 internal class LxKugouCatalog(client: OkHttpClient, private val parse: (JSONObject) -> MusicTrack?) {
-    private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).callTimeout(12, TimeUnit.SECONDS).build()
+    private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false).callTimeout(12, TimeUnit.SECONDS).build()
 
     private suspend fun read(url: HttpUrl): JSONObject = runInterruptible(Dispatchers.IO) {
         http.newCall(Request.Builder().url(url).build()).execute().use { response ->
@@ -22,6 +23,39 @@ internal class LxKugouCatalog(client: OkHttpClient, private val parse: (JSONObje
             if (body.optInt("errcode", 0) != 0 || body.optInt("status", 1) != 1)
                 throw IOException("LX kg 目录请求失败")
             body.getJSONObject("data")
+        }
+    }
+
+    suspend fun searchPlaylists(query: String, page: Int, size: Int): MusicPage<MusicPlaylistSummary> {
+        require(page >= 1 && size in 1..200)
+        if (query.isBlank()) return MusicPage(emptyList(), page, size, 0L)
+        val url = "https://msearchretry.kugou.com/api/v3/search/special?showtype=10&filter=0&version=7910&sver=2"
+            .toHttpUrl().newBuilder().addQueryParameter("keyword", query.trim())
+            .addQueryParameter("page", page.toString()).addQueryParameter("pagesize", size.toString()).build()
+        val data = read(url)
+        val rows = data.getJSONArray("info")
+        val total = data.optLong("total", -1L).takeIf { it >= 0 }
+        return MusicPage(kgSpecials(rows), page, size, total, rows.length() > 0 &&
+            (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)))
+    }
+
+    suspend fun playlist(row: MusicPlaylistSummary, page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+        require(page > 0 && size in 1..200)
+        val id = kgPublicId(row)
+        val url = "https://www2.kugou.kugou.com/yueku/v9/special/single/$id-5-9999.html"
+        http.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("LX kg HTTP " + response.code)
+            val rows = kgSpecialRows(response.body.string())
+            val start = ((page - 1L) * size).coerceAtMost(rows.length().toLong()).toInt()
+            val end = minOf(start + size, rows.length())
+            val tracks = (start until end).mapNotNull { index ->
+                val item = rows.optJSONObject(index) ?: return@mapNotNull null
+                val duration = item.optLong("duration")
+                if (duration > 0) item.put("duration", duration / 1000L)
+                parse(item)
+            }
+            if (start < end && tracks.isEmpty()) throw IOException("酷狗歌单缺少曲目标识")
+            MusicPlaylistDetail(row, tracks, rows.length().toLong(), end < rows.length(), preservesRepeatedTracks = true)
         }
     }
 
@@ -74,4 +108,35 @@ internal fun kgCharts(data: JSONObject, page: Int, size: Int): MusicPage<MusicRa
     }.distinctBy { it.id }
     val offset = ((page - 1L) * size).coerceAtMost(charts.size.toLong()).toInt()
     return MusicPage(charts.drop(offset).take(size), page, size, charts.size.toLong())
+}
+
+internal const val KG_PUBLIC = "lx-kg-special:"
+
+internal fun kgPublicId(row: MusicPlaylistSummary): Long {
+    require(row.id.sourceId.builtIn == MusicSource.Kugou && row.id.value.startsWith(KG_PUBLIC))
+    require(row.privateLibraryScope == null && row.privateCollectionId == null &&
+        row.playlistWriteScope == null && row.isEditable != true)
+    val raw = row.id.value.removePrefix(KG_PUBLIC)
+    return requireNotNull(raw.toLongOrNull()?.takeIf { it > 0 && it.toString() == raw })
+}
+
+internal fun kgSpecials(rows: JSONArray): List<MusicPlaylistSummary> = (0 until rows.length()).mapNotNull { index ->
+    val row = rows.optJSONObject(index) ?: return@mapNotNull null
+    val id = row.optLong("specialid").takeIf { it > 0 } ?: return@mapNotNull null
+    val name = row.optString("specialname").trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+    MusicPlaylistSummary(MusicResourceId(MusicSource.Kugou, KG_PUBLIC + id), name,
+        artworkUrl = row.optString("imgurl").ifBlank { row.optString("img") }.replace("{size}", "480")
+            .takeIf { it.startsWith("https://") || it.startsWith("http://") },
+        creatorName = row.optString("nickname"), description = row.optString("intro"),
+        trackCount = row.optInt("songcount", -1).takeIf { it >= 0 },
+        playCount = row.optLong("playcount", row.optLong("play_count", -1L)).takeIf { it >= 0 },
+        isEditable = false)
+}.distinctBy { it.id }
+
+// Read the embedded data array only. Never evaluate page scripts.
+internal fun kgSpecialRows(html: String): JSONArray {
+    val marker = Regex("""global\.data\s*=\s*(?=\[)""").find(html)
+        ?: throw IOException("酷狗公开歌单缺少曲目列表")
+    return org.json.JSONTokener(html.substring(marker.range.last + 1)).nextValue() as? JSONArray
+        ?: throw IOException("酷狗公开歌单格式错误")
 }

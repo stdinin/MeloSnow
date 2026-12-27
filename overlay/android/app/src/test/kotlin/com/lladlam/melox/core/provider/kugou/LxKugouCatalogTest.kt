@@ -34,4 +34,15 @@ class LxKugouCatalogTest {
         assertEquals("50", url.queryParameter("pagesize"))
         assertNull(url.queryParameter("rankid"))
     }
+    @Test fun publicSpecialRejectsPrivateIdentifiersAndNeverEvaluatesScripts() {
+        val rows = org.json.JSONArray("""[{"specialid":23,"specialname":"A"},{"specialid":23,"specialname":"B"}]""")
+        val row = kgSpecials(rows).single()
+        assertEquals(23L, kgPublicId(row))
+        assertThrows(IllegalArgumentException::class.java) { kgPublicId(row.copy(id = id)) }
+        assertThrows(IllegalArgumentException::class.java) { kgPublicId(row.copy(privateLibraryScope = "account")) }
+        assertThrows(IllegalArgumentException::class.java) { kgPublicId(row.copy(playlistWriteScope = "grant")) }
+        val items = kgSpecialRows("""<script>global.data = [{"hash":"A"},{"hash":"A"}]; other();</script>""")
+        assertEquals(2, items.length())
+        assertThrows(java.io.IOException::class.java) { kgSpecialRows("global.data = fetch();") }
+    }
 }
