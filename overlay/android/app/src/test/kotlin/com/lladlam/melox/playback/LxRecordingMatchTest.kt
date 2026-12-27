@@ -24,4 +24,15 @@ class LxRecordingMatchTest {
             candidate.copy(artists = listOf(MusicArtistRef(name = "Artist Two"))),
             candidate.copy(availability = TrackAvailability.SubscriptionRequired))))
     }
+
+    @Test fun locatorRoundTripKeepsRecordingAndOnlySameSourceAlbumIds() {
+        val fields = lxLocatorMetadata(target.copy(album = MusicAlbumRef(candidate.id, "A")))
+        assertEquals("USABC2212345", fields["lxIsrc"])
+        assertNull(fields["lxAlbumId"])
+        assertEquals(target.album, lxLocatorAlbum(target.id.sourceId, fields::get))
+        val album = MusicAlbumRef(target.id, "A")
+        val valid = lxLocatorMetadata(target.copy(album = album))
+        assertEquals(album, lxLocatorAlbum(target.id.sourceId, valid::get))
+        assertNull(lxLocatorAlbum(target.id.sourceId) { null })
+    }
 }

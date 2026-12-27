@@ -1,0 +1,21 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LegacyTrackLocator.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LegacyTrackLocator.kt
+@@ -28,6 +28,7 @@
+         .appendQueryParameter(TrackTitleQuery, track.title)
+         .appendQueryParameter(TrackArtistsQuery, track.artists.joinToString("\u001f") { it.name })
+         .apply { track.durationMs?.let { appendQueryParameter(TrackDurationQuery, it.toString()) } }
++        .apply { lxLocatorMetadata(track).forEach { (name, value) -> appendQueryParameter(name, value) } }
+         .apply { if (track.id.sourceId.builtIn == null) appendQueryParameter("standardTrack",
+             com.lladlam.melox.core.music.model.MeloXTrackJson.encode(track).toString()) }
+         .apply { legacyLocatorCatalog.encode(track) { name, value -> appendQueryParameter(name, value) } }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
+@@ -425,6 +425,8 @@
+                     .map { com.lladlam.melox.core.music.model.MusicArtistRef(name = it) },
+                 durationMs = uri.getQueryParameter(TrackDurationQuery)?.toLongOrNull(),
+                 providerMetadata = providerMetadata(uri, id),
++                isrc = com.lladlam.melox.core.music.model.lxRecordingCode(uri.getQueryParameter("lxIsrc")),
++                album = lxLocatorAlbum(id.sourceId, uri::getQueryParameter),
+             )
+             Log.d(TAG, "resolve detail source=${source.storageValue} id=${resourceValue.take(8)} title=${track.title.take(40)} " +
+                 "artists=${track.artistText.take(60)} durationMs=${track.durationMs} metadata=${track.providerMetadata.javaClass.simpleName}")

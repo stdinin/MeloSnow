@@ -4,6 +4,7 @@ import com.lladlam.melox.core.audio.MeloXPlaybackUnavailableException
 import com.lladlam.melox.core.music.model.MusicSource
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
+import com.lladlam.melox.core.music.model.*
 
 internal object MeloSnowLxPolicy {
     const val ttlMs = 120_000L
@@ -91,4 +92,22 @@ internal class LxFailedLinks(private val nowMs: () -> Long = { System.nanoTime()
         failed.remove(url)
         return true
     }
+}
+
+internal fun lxLocatorMetadata(track: MusicTrack): Map<String, String> = buildMap {
+    if (!MeloSnowLxPolicy.handles(track.id.sourceId.builtIn)) return@buildMap
+    lxRecordingCode(track.isrc)?.let { put("lxIsrc", it) }
+    track.album?.let { album ->
+        if (album.name.isNotBlank()) put("lxAlbum", album.name.take(512))
+        album.id?.takeIf { it.sourceId == track.id.sourceId && it.value.length <= 256 }
+            ?.let { put("lxAlbumId", it.value) }
+    }
+}
+
+internal fun lxLocatorAlbum(source: SourceId, read: (String) -> String?): MusicAlbumRef? {
+    if (!MeloSnowLxPolicy.handles(source.builtIn)) return null
+    val name = read("lxAlbum")?.take(512).orEmpty()
+    val id = read("lxAlbumId")?.takeIf { it.isNotBlank() && it.length <= 256 }
+    if (id == null && name.isBlank()) return null
+    return MusicAlbumRef(id?.let { MusicResourceId(source, it) }, name)
 }
