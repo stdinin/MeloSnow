@@ -35,10 +35,10 @@ internal class LxSongSearch(client: OkHttpClient, private val platform: String) 
                 JSONObject(if (platform == "kw" && raw.trimStart().startsWith("{'"))
                     KuwoJsonNormalizer.normalize(raw) else raw)
             }
-            val (rows, total) = lxSearchRows(platform, response)
+            val (rows, total, count) = lxSearchRows(platform, response)
             val tracks = rows.mapNotNull(parse).distinctBy { it.id }
-            MusicPage(tracks, index, limit, total, rows.isNotEmpty() &&
-                (total?.let { index.toLong() * limit < it } ?: (rows.size >= limit)))
+            MusicPage(tracks, index, limit, total, count > 0 &&
+                (total?.let { index.toLong() * limit < it } ?: (count >= limit)))
         }
 }
 
@@ -67,7 +67,7 @@ internal fun lxSearchRequest(platform: String, query: String, page: Int, limit: 
     return builder.build()
 }
 
-internal fun lxSearchRows(platform: String, root: JSONObject): Pair<List<JSONObject>, Long?> {
+internal fun lxSearchRows(platform: String, root: JSONObject): Triple<List<JSONObject>, Long?, Int> {
     val list: JSONArray
     val total: Long
     when (platform) {
@@ -82,10 +82,11 @@ internal fun lxSearchRows(platform: String, root: JSONObject): Pair<List<JSONObj
             total = data.optLong("total", -1L)
         }
         "tx" -> {
-            val result = root.optJSONObject("music.search.SearchCgiService") ?: root.getJSONObject("req")
+            val result = root.optJSONObject("music.search.SearchCgiService") ?: root.optJSONObject("req") ?: root.getJSONObject("req_0")
             if (root.optInt("code", 0) != 0 || result.optInt("code", 0) != 0) throw IOException("LX tx 搜索失败")
             val data = result.getJSONObject("data")
-            list = data.getJSONObject("body").getJSONObject("song").getJSONArray("list")
+            val body = data.getJSONObject("body")
+            list = body.optJSONObject("song")?.optJSONArray("list") ?: body.getJSONArray("item_song")
             total = data.optJSONObject("meta")?.optLong("sum", -1L) ?: -1L
         }
         else -> throw IllegalArgumentException(platform)
@@ -98,5 +99,6 @@ internal fun lxSearchRows(platform: String, root: JSONObject): Pair<List<JSONObj
             for (j in 0 until group.length()) group.optJSONObject(j)?.let { add(it) }
         }
     }
-    return rows to total.takeIf { it >= 0 }
+    // Grouped versions are extra tracks, not additional positions in the upstream page.
+    return Triple(rows, total.takeIf { it >= 0 }, list.length())
 }

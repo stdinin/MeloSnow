@@ -32,4 +32,16 @@ class LxSongSearchTest {
         assertEquals("X", tx.first.single().getString("mid"))
         assertThrows(IOException::class.java) { lxSearchRows("kg", JSONObject("""{"error_code":400}""")) }
     }
+
+    @Test fun txGroupedVersionsDoNotInflatePageWidth() {
+        val (rows, total, size) = lxSearchRows("tx", JSONObject(
+            """{"req_0":{"data":{"body":{"item_song":[{"mid":"a","grp":[{"mid":"b"}]}]}}}}"""
+        ))
+        assertEquals(listOf("a", "b"), rows.map { it.getString("mid") })
+        assertEquals(1, size)
+        assertNull(total)
+        assertThrows(IOException::class.java) {
+            lxSearchRows("tx", JSONObject("""{"req_0":{"code":2001}}"""))
+        }
+    }
 }
