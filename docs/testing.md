@@ -109,3 +109,11 @@ LxMiguCatalogTest 增加两项合成响应测试，覆盖封面正常化、缺�
 
 - [#90 debug-results](https://github.com/stdinin/MeloSnow/actions/runs/52144909344/artifacts/17991586558) 的 SHA-256 与 GitHub 一致，值为 91b367d13b11b692f2e5a68ffb7a17e422a4839aa4571bbf1b2c2269b0b3b61d。
 - ZIP 与内层 arm64 debug APK 完整性通过。APK 共 69,166,191 字节，SHA-256 为 c1069e7c77b8a22a22397bd40e20846362908f11e82a0172c8356e737fa710f2。未验证安装或跨版本签名兼容性。
+
+### 咪咕分组搜索分页
+
+b79a8a3 修复缺少 totalCount 时一组返回整页歌曲却无法翻页的问题。使用本地 JSON 对解析器做回归，旧版断言失败，修复后整页可继续、短页停止、明确总数优先。未连接平台。bash build.sh prepare 与 git diff --check 通过。
+
+[Android #91](https://github.com/stdinin/MeloSnow/actions/runs/52148112626) 通过，360 份 JUnit XML 共 1684 项，1679 通过、5 跳过、0 失败、0 错误。[归档](https://github.com/stdinin/MeloSnow/actions/runs/52148112626/artifacts/17992011788) SHA-256 与 GitHub 一致，ZIP 与内层 APK 完整性通过。arm64 debug APK 为 69,166,031 字节，SHA-256 为 4158c4c654d9172682e88823ae7f1c5ab3a87064b08bc91c6b7938ee9f6f4dfb。
+
+后续设备验收：在搜索页用“咪咕：”前缀配合授权测试环境核对翻页与回退，在收藏导入界面核对末页取消后本机副本和续传进度。未验证真机安装、签名覆盖、联网或播放。
