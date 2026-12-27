@@ -1,0 +1,29 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
+@@ -51,7 +51,7 @@
+     AccountProfileCapability,
+     PlaylistCapability,
+     PlaylistWriteCapability,
+-    RankingCapability,
++    com.lladlam.melox.core.music.provider.RankingCatalogCapability,
+     AlbumCapability,
+     ArtistCapability,
+     LocalAggregationCapability {
+@@ -216,12 +216,16 @@
+         playlistWrites.addTrackToPlaylist(track, playlist)
+     }
+ 
++    private val lxCatalog = LxKugouCatalog(httpClient, api::parseSearchTrack)
++
++    override suspend fun rankings(page: Int, pageSize: Int) = lxCatalog.charts(page, pageSize)
++
+     override suspend fun rankingTracks(
+         ranking: MusicRankingSummary,
+         page: Int,
+         pageSize: Int,
+     ): MusicPage<MusicTrack> =
+-        guestCatalog.rankingTracks(ranking, page, pageSize) ?: rankings.tracks(ranking, page, pageSize)
++        lxCatalog.tracks("rank", ranking.id, page, pageSize)
+ 
+     override suspend fun albumDetail(
+         album: MusicAlbumSummary,

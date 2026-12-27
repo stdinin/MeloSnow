@@ -1,0 +1,23 @@
+package com.lladlam.melox.core.provider.kugou
+
+import com.lladlam.melox.core.music.model.*
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class LxKugouCatalogTest {
+    private val id = MusicResourceId(MusicSource.Kugou, "23")
+    @Test fun chartsFilterDuplicatesBeforePaging() {
+        val data = JSONObject("""{"info":[{"rankid":1,"rankname":"A"},{"rankid":1,"rankname":"A"},{"rankid":2,"rankname":"B","isvol":0},{"rankid":23,"rankname":"C"}]}""")
+        val page = kgCharts(data, 2, 1)
+        assertEquals(id, page.items.single().id)
+        assertFalse(page.hasMore)
+        assertTrue(kgCharts(data, Int.MAX_VALUE, 2).items.isEmpty())
+        val url = kgCollectionUrl("rank", id, 2, 30)
+        assertEquals("23", url.queryParameter("rankid"))
+        assertEquals("2", url.queryParameter("page"))
+        assertThrows(IllegalArgumentException::class.java) {
+            kgCollectionUrl("rank", MusicResourceId(MusicSource.QQMusic, "23"), 2, 30)
+        }
+    }
+}
