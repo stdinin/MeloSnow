@@ -1,0 +1,96 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
+@@ -107,8 +107,10 @@
+ 
+     private val guestSongs = LegacyKugouSearch.GuestReader(context, LegacyKugouSearch.standard, sessionProvider)
+ 
++    private val lxSearch = com.lladlam.melox.core.network.LxSongSearch(httpClient, "kg")
++
+     override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> =
+-        guestSongs.search(query, page, pageSize) { api.searchSongs(query, page, pageSize) }
++        lxSearch.search(query, page, pageSize, api::parseSearchTrack)
+ 
+     override suspend fun searchPlaylists(
+         query: String,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
+@@ -66,16 +66,10 @@
+     private val guestSearch = ReviewedGuestCatalog(appContext, legacySearch, { Unit },
+         com.lladlam.melox.core.music.provider.GuestCatalogContract(songWidth = 50, propagateRateLimit = { true }), ::legacyTrack)
+ 
+-    override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> {
+-        val keyword = query.trim()
+-        val index = page.coerceAtLeast(1)
+-        val size = pageSize.coerceIn(1, 200)
+-        if (keyword.isBlank()) return MusicPage(emptyList(), index, size, 0)
+-        return guestSearch.songs(keyword, index, size) ?: withContext(Dispatchers.IO) {
+-            if (size <= 50) api.searchSongs(keyword, index, size)
+-            else cappedPluginPageWindow(index, size, 50) { p, n -> api.searchSongs(keyword, p, n) }
+-        }
+-    }
++    private val lxSearch = com.lladlam.melox.core.network.LxSongSearch(httpClient, "kw")
++
++    override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> =
++        lxSearch.search(query, page, pageSize, api::parseSearchTrack)
+ 
+     private fun legacyTrack(track: MusicTrack): MusicTrack {
+         fun legacyId(id: MusicResourceId): MusicResourceId {
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
+@@ -126,8 +126,10 @@
+             requireRequestedHomeSections = true, strictOperations = setOf("home")), LegacyQQMusicCatalog::legacyTrack,
+     )
+ 
++    private val lxSearch = com.lladlam.melox.core.network.LxSongSearch(httpClient, "tx")
++
+     override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> =
+-        guestCatalog.songs(query, page, pageSize) ?: catalog.searchTracks(query, page, pageSize)
++        lxSearch.search(query, page, pageSize, { row -> catalog.parseTrack(row, assumePlayable = true) })
+ 
+     override suspend fun searchPlaylists(query: String, page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
+         LegacyQQMusicCatalog.search(context, MusicCapability.Playlists, page, pageSize,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoApiClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoApiClient.kt
+@@ -148,13 +148,13 @@
+         return PlaybackResolution.Unavailable(message)
+     }
+ 
+-    private fun parseSearchTrack(item: JSONObject): MusicTrack? {
++    internal fun parseSearchTrack(item: JSONObject): MusicTrack? {
+         val mid = item.optString("DC_TARGETID").toLongOrNull()
+             ?: item.optString("MUSICRID").removePrefix("MUSIC_").toLongOrNull()
+             ?: return null
+         if (mid <= 0L) return null
+ 
+-        val title = decodeHtmlEntities(item.optString("NAME")).ifBlank { "未知歌曲" }
++        val title = decodeHtmlEntities(item.optString("SONGNAME").ifBlank { item.optString("NAME") }).ifBlank { "未知歌曲" }
+         val rawArtist = item.optString("ARTIST")
+         val artistNames = decodeHtmlEntities(rawArtist)
+             .split(Regex("\\s*(?:、|/|&|,|;|；)\\s*"))
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouApiClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouApiClient.kt
+@@ -327,11 +327,11 @@
+         }
+     }
+ 
+-    private fun parseSearchTrack(item: JSONObject): MusicTrack? {
++    internal fun parseSearchTrack(item: JSONObject): MusicTrack? {
+         val hash = kugouFirstString(item, "FileHash", "Hash", "hash", "filehash").uppercase()
+         if (hash.isBlank()) return null
+         val (title, singerName) = recoverKugouTrackText(
+-            kugouFirstString(item, "SongName", "songname", "AudioName", "audio_name", "FileName", "filename"),
++            kugouFirstString(item, "SongName", "songname", "OriSongName", "AudioName", "audio_name", "FileName", "filename"),
+             kugouSingerName(item, "SingerName", "singername", "SingerName2", "author_name", "AuthorName"),
+         ).let { (value, singer) -> (value.ifBlank { "未知歌曲" }) to singer }
+         val artistNames = singerName
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicCatalogClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicCatalogClient.kt
+@@ -351,7 +351,7 @@
+         )
+     }
+ 
+-    private fun parseTrack(item: JSONObject, assumePlayable: Boolean = false): MusicTrack? {
++    internal fun parseTrack(item: JSONObject, assumePlayable: Boolean = false): MusicTrack? {
+         val songMid = firstString(item, "mid", "songmid", "songMid")
+             .ifBlank { item.optJSONObject("mid")?.optString("song").orEmpty() }
+         if (songMid.isBlank()) return null
