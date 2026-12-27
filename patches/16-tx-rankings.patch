@@ -1,0 +1,58 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
+@@ -37,7 +37,7 @@
+ import com.lladlam.melox.core.music.provider.PlaylistCatalogCapability
+ import com.lladlam.melox.core.music.provider.PlaylistWriteCapability
+ import com.lladlam.melox.core.music.provider.PlaylistRemoveMemberCapability
+-import com.lladlam.melox.core.music.provider.RankingCapability
++import com.lladlam.melox.core.music.provider.RankingCatalogCapability
+ import com.lladlam.melox.core.music.provider.SearchCapability
+ import com.lladlam.melox.core.music.provider.UserLibraryCapability
+ import okhttp3.OkHttpClient
+@@ -60,7 +60,7 @@
+     PlaylistCatalogCapability,
+     PlaylistWriteCapability,
+     PlaylistRemoveMemberCapability,
+-    RankingCapability,
++    RankingCatalogCapability,
+     AlbumCapability,
+     ArtistCapability,
+     LocalAggregationCapability {
+@@ -110,10 +110,6 @@
+         sessionProvider = sessionProvider,
+         httpClient = authenticatedClient,
+     )
+-    private val rankings = QQMusicRankingClient(
+-        sessionProvider = sessionProvider,
+-        httpClient = authenticatedClient,
+-    )
+     private val catalog = QQMusicCatalogClient(
+         sessionProvider = sessionProvider,
+         httpClient = authenticatedClient,
+@@ -290,12 +286,14 @@
+         )
+     }
+ 
++    override suspend fun rankings(page: Int, pageSize: Int) = lxCatalog.charts(page, pageSize, api::parseRankings)
++
+     override suspend fun rankingTracks(
+         ranking: MusicRankingSummary,
+         page: Int,
+         pageSize: Int,
+     ): MusicPage<MusicTrack> =
+-        guestCatalog.rankingTracks(ranking, page, pageSize) ?: rankings.tracks(ranking, page, pageSize)
++        lxCatalog.chart(ranking, page, pageSize)
+ 
+     override suspend fun albumDetail(
+         album: MusicAlbumSummary,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicApiClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicApiClient.kt
+@@ -448,7 +448,7 @@
+         )
+     }
+ 
+-    private fun parseRankings(data: JSONObject, limit: Int): List<MusicRankingSummary> {
++    internal fun parseRankings(data: JSONObject, limit: Int): List<MusicRankingSummary> {
+         val groups = data.optJSONArray("group") ?: JSONArray()
+         return buildList {
+             outer@ for (groupIndex in 0 until groups.length()) {

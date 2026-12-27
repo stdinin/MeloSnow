@@ -35,7 +35,7 @@ internal class LxQqCatalog(
             for (i in 0 until list.length()) {
                 val row = list.optJSONObject(i) ?: continue
                 val song = row.optJSONObject("songInfo") ?: row.optJSONObject("trackInfo")
-                    ?: row.optJSONObject("track_info") ?: row
+                    ?: row.optJSONObject("track_info") ?: row.optJSONObject("song") ?: row
                 parseTrack(song)?.let { add(it) }
             }
         }
@@ -142,6 +142,34 @@ internal class LxQqCatalog(
             MusicPage(rows, index, limit, total, list.length() > 0 &&
                 (total?.let { index.toLong() * limit < it } ?: (list.length() == limit)))
         }
+
+    suspend fun charts(page: Int, size: Int, parse: (JSONObject, Int) -> List<MusicRankingSummary>) =
+        runInterruptible(Dispatchers.IO) {
+            val data = request("music.musicToplist.Toplist", "GetAll", JSONObject())
+            if (!data.has("group")) throw IOException("QQ 音乐缺少榜单分组")
+            val all = parse(data, Int.MAX_VALUE).distinctBy { it.id }
+            val index = page.coerceAtLeast(1)
+            val limit = size.coerceIn(1, 200)
+            val from = ((index - 1L) * limit).coerceAtMost(all.size.toLong()).toInt()
+            MusicPage(all.drop(from).take(limit), index, limit, all.size.toLong())
+        }
+
+    suspend fun chart(row: MusicRankingSummary, page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+        require(row.id.sourceId.builtIn == MusicSource.QQMusic)
+        val top = requireNotNull(row.id.value.toLongOrNull()?.takeIf { it > 0 })
+        val index = page.coerceAtLeast(1)
+        val limit = size.coerceIn(1, 200)
+        val params = JSONObject().put("topId", top).put("offset", (index - 1L) * limit)
+            .put("num", limit).put("withTags", true)
+        val data = request("music.musicToplist.Toplist", "GetDetail", params)
+        val key = listOf("songInfoList", "song", "songlist", "songs").firstOrNull { data.optJSONArray(it) != null }
+            ?: throw IOException("QQ 音乐榜单缺少曲目")
+        val detail = data.optJSONObject("data")
+        val info = detail?.optJSONObject("info") ?: data.optJSONObject("info") ?: detail
+        val total = info?.optLong("totalNum", -1L)?.takeIf { it >= 0 }
+        if (total != null) data.put("totalNum", total)
+        songs(data, index, limit, key)
+    }
 }
 
 internal fun qqGuestClient(client: OkHttpClient) = client.newBuilder()

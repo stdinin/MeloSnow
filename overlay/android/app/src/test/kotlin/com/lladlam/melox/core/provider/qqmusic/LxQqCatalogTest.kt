@@ -89,4 +89,19 @@ class LxQqCatalogTest {
         val artists = catalog("""{"body":{"item_singer":[{"mid":"m","name":"A"}]}}""") {}
         assertEquals("m", artists.search("a", 1, 30, 1, parser::parseArtist).items.single().id.value)
     }
+
+    @Test fun chartPagesRetainServerOrderAndSkipRepeatedGroups() = runBlocking {
+        val api = QQMusicApiClient({ error("private session") })
+        val client = catalog("""{"group":[{"toplist":[{"topId":4},{"topId":4},{"topId":26}]}]}""") {
+            assertEquals("GetAll", it.getString("method"))
+        }
+        val chart = client.charts(2, 1, api::parseRankings).items.single()
+        assertEquals("26", chart.id.value)
+        val songs = catalog("""{"songInfoList":[{"mid":"b"},{"mid":"a"}],"data":{"info":{"totalNum":4}}}""") {
+            assertEquals(26, it.getJSONObject("param").getInt("topId"))
+            assertEquals(2, it.getJSONObject("param").getInt("offset"))
+        }.chart(chart, 2, 2)
+        assertEquals(listOf("b", "a"), songs.items.map { it.id.value })
+        assertFalse(songs.hasMore)
+    }
 }
