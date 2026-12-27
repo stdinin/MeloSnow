@@ -1,0 +1,93 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
+@@ -55,6 +55,7 @@
+     UserLibraryCapability,
+     AccountProfileCapability,
+     PlaylistCatalogCapability,
++    com.lladlam.melox.core.music.provider.PlaylistCategoryReader,
+     PlaylistWriteCapability,
+     PlaylistRemoveMemberCapability,
+     RankingCatalogCapability,
+@@ -262,6 +263,9 @@
+         return MusicPage(tracks, page, pageSize, tracks.size.toLong())
+     }
+ 
++    override suspend fun categories() = lxCatalog.categories()
++    override suspend fun categoryPlaylists(id: Long) = lxCatalog.category(id, 1, 30).items
++
+     override suspend fun playlists(page: Int, pageSize: Int) = lxCatalog.playlists(page, pageSize)
+ 
+     override suspend fun playlistDetail(playlist: MusicPlaylistSummary, page: Int, pageSize: Int): MusicPlaylistDetail =
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/MeloXDiscoveryScreens.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/MeloXDiscoveryScreens.kt
+@@ -2455,12 +2455,49 @@
+         }
+     }
+ 
++    val tagged = provider as? com.lladlam.melox.core.music.provider.PlaylistCategoryReader
++    var tags by remember(source) { mutableStateOf<Map<String, Long>>(emptyMap()) }
++    var retryTags by remember(source) { mutableStateOf(0) }
++    LaunchedEffect(tagged, retryTags) {
++        if (tagged != null) {
++            try {
++                tags = tagged.categories()
++            } catch (cancelled: CancellationException) {
++                throw cancelled
++            } catch (_: Exception) {
++                // Categories are optional. A pull to refresh retries them alongside the home feed.
++            }
++            if (category !in tags && category != "排行榜") category = "推荐歌单"
++        }
++    }
++    val tagId = tags[category]
++    var tagReload by remember(source) { mutableStateOf(0) }
++    var taggedRows by remember(source, tagId) { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
++    var tagError by remember(source, tagId) { mutableStateOf<String?>(null) }
++    var tagLoading by remember(source, tagId) { mutableStateOf(false) }
++    LaunchedEffect(source, tagId, tagReload) {
++        if (tagId != null && tagged != null) {
++            tagLoading = true
++            tagError = null
++            try {
++                taggedRows = tagged.categoryPlaylists(tagId)
++            } catch (cancelled: CancellationException) {
++                throw cancelled
++            } catch (failure: Exception) {
++                tagError = failure.message ?: "分类歌单加载失败"
++            } finally {
++                tagLoading = false
++            }
++        }
++    }
+     val categories = buildList {
+         add("推荐歌单")
+         if (feed?.rankings?.isNotEmpty() == true) add("排行榜")
+-    }
+-    val collections = when (category) {
+-        "排行榜" -> feed?.rankings.orEmpty().map { DiscoveryCollection.ProviderRanking(it) }
++        addAll(tags.keys)
++    }
++    val collections = when {
++        category == "排行榜" -> feed?.rankings.orEmpty().map { DiscoveryCollection.ProviderRanking(it) }
++        tagId != null -> taggedRows.map { DiscoveryCollection.ProviderPlaylist(it) }
+         else -> feed?.recommendedPlaylists.orEmpty().map { DiscoveryCollection.ProviderPlaylist(it) }
+     }
+ 
+@@ -2539,9 +2576,14 @@
+             category = category,
+             onCategory = { category = it },
+             collections = collections,
+-            refreshing = refreshing,
+-            error = if (home == null) "${source.displayName} 暂未提供发现数据" else error,
+-            onRefresh = ::refresh,
++            refreshing = if (tagId != null) tagLoading else refreshing,
++            error = if (tagId != null) tagError else if (home == null) "${source.displayName} 暂未提供发现数据" else error,
++            onRefresh = {
++                if (tagId != null) tagReload++ else {
++                    retryTags++
++                    refresh()
++                }
++            },
+             showPodcast = false,
+             onCollection = {
+                 onDetailSelected()

@@ -124,4 +124,16 @@ class LxQqCatalogTest {
         assertEquals("media", info.mediaMid)
         assertEquals(88L, info.numericSongId)
     }
+
+    @Test fun categoryIdsAreServerProvidedAndPagesAreZeroBased() = runBlocking {
+        val tags = catalog("""{"v_group":[{"v_item":[{"id":8,"name":"流行"},{"id":9,"name":"排行榜"}]}]}""") {}
+        assertEquals(mapOf("流行" to 8L), tags.categories())
+        val rows = catalog("""{"content":{"v_item":[{"basic":{"title":"P","tid":900}}],"total_cnt":31}}""") {
+            val params = it.getJSONObject("param")
+            assertEquals(8L, params.getLong("category_id"))
+            assertEquals(1, params.getInt("page"))
+        }.category(8L, 2, 30)
+        assertEquals(TX_PUBLIC + "900", rows.items.single().id.value)
+        assertFalse(rows.hasMore)
+    }
 }

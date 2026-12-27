@@ -78,9 +78,41 @@ internal class LxQqCatalog(
         val data = request("music.playlist.PlaylistSquare", "GetRecommendWhole", params, 20, 1602)
             .getJSONObject("FeedRsp")
         val list = data.optJSONArray("List") ?: org.json.JSONArray()
+        playlistPage(list, index, limit, data.optLong("FromLimit", -1L).takeIf { it > 0 })
+    }
+
+    suspend fun categories(): Map<String, Long> = runInterruptible(Dispatchers.IO) {
+        val groups = request("playlist.PlaylistAllCategoriesServer", "get_all_categories",
+            JSONObject().put("qq", ""), 20, 1602).getJSONArray("v_group")
+        val tags = linkedMapOf<String, Long>()
+        for (i in 0 until groups.length()) {
+            val items = groups.optJSONObject(i)?.optJSONArray("v_item") ?: continue
+            for (j in 0 until items.length()) {
+                val tag = items.optJSONObject(j) ?: continue
+                val name = tag.optString("name").trim()
+                val id = tag.optLong("id", -1L)
+                if (id > 0 && name.isNotEmpty() && name !in tags && name != "推荐歌单" && name != "排行榜") {
+                    tags[name] = id
+                }
+            }
+        }
+        tags
+    }
+
+    suspend fun category(id: Long, page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+        require(id > 0 && page > 0 && size in 1..50)
+        val params = JSONObject().put("titleid", id).put("category_id", id).put("caller", "0")
+            .put("size", size).put("page", page - 1).put("use_page", 1)
+        val data = request("playlist.PlayListCategoryServer", "get_category_content", params, 20, 1602)
+            .getJSONObject("content")
+        playlistPage(data.getJSONArray("v_item"), page, size, data.optLong("total_cnt", -1L).takeIf { it >= 0 })
+    }
+
+    private fun playlistPage(list: org.json.JSONArray, index: Int, limit: Int, total: Long?): MusicPage<MusicPlaylistSummary> {
         val rows = buildList {
             for (i in 0 until list.length()) {
-                val basic = list.optJSONObject(i)?.optJSONObject("Playlist")?.optJSONObject("basic") ?: continue
+                val item = list.optJSONObject(i) ?: continue
+                val basic = (item.optJSONObject("Playlist") ?: item).optJSONObject("basic") ?: continue
                 val tid = basic.optLong("tid", -1L).takeIf { it > 0 } ?: continue
                 val cover = basic.optJSONObject("cover")
                 add(MusicPlaylistSummary(
@@ -96,8 +128,7 @@ internal class LxQqCatalog(
                 ))
             }
         }
-        val total = data.optLong("FromLimit", -1L).takeIf { it > 0 }
-        MusicPage(rows, index, limit, total, list.length() > 0 &&
+        return MusicPage(rows, index, limit, total, list.length() > 0 &&
             (total?.let { index.toLong() * limit < it } ?: (list.length() == limit)))
     }
 
