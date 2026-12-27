@@ -1,0 +1,80 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -42,6 +42,9 @@
+     private val appContext = context.applicationContext
+     private val inFlight = ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<LxUserPlaybackResult?>>()
+ 
++    private val failedLinks = LxFailedLinks()
++    internal fun rejectLink(url: String) = failedLinks.reject(url)
++
+     fun cacheIdentity(): String = LxUserSourceStore.enabled(appContext).joinToString("|") { it.id }
+ 
+     internal fun resolveArtwork(track: MusicTrack): String? =
+@@ -245,7 +248,7 @@
+                                 else -> null
+                             })
+                             Log.d(TAG, "LX candidate result script=${record.id} source=$source quality=$sourceQuality url=${url != null}")
+-                            url?.let {
++                            url?.takeIf(failedLinks::accepts)?.let {
+                                 LxUserPlaybackResult(
+                                     sourceId = record.id,
+                                     url = it,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
+@@ -132,17 +132,15 @@
+      * 通道层（B 站 / pyncmd）缓存与失败冷却由各自的 `invalidate(request)` 负责。
+      */
+     fun invalidateCachedLink(url: String) {
+-        val legacy = synchronized(cacheLock) {
+-            val key = resolvedUris.entries.firstOrNull { it.value.uri.toString() == url }?.key
+-            if (key == null) {
+-                null
+-            } else {
++        val expired = synchronized(cacheLock) {
++            val keys = resolvedUris.entries.filter { it.value.uri.toString() == url }.map { it.key }
++            keys.mapNotNull { key ->
+                 recentFailures.remove(key)
+                 resolvedUris.remove(key)
+             }
+         }
+-        if (legacy != null) {
+-            Log.i(TAG, "Invalidate stale link song=${legacy.uri.lastPathSegment} thirdParty=${legacy.thirdPartyRequest != null}")
++        for (legacy in expired) {
++            if (legacy.cacheIdentity.startsWith("lx:")) lxUserPlayback?.rejectLink(url)
+             legacy.thirdPartyRequest?.let(thirdPartyCoordinator::invalidate)
+         }
+         providerDelegate?.invalidateResolvedUrl(url)
+@@ -166,6 +164,7 @@
+             keys.mapNotNull { key -> resolvedUris.remove(key) }
+         }
+         removed.forEach { removedRequest ->
++            if (removedRequest.cacheIdentity.startsWith("lx:")) lxUserPlayback?.rejectLink(removedRequest.uri.toString())
+             removedRequest.thirdPartyRequest?.let(thirdPartyCoordinator::invalidate)
+         }
+         if (removed.isNotEmpty()) {
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
+@@ -365,8 +365,7 @@
+      * 一起作废，让下一次重试真的重新解析出一条新链。
+      */
+     internal fun invalidateResolvedUrl(url: String) {
+-        val removed = resolvedUris.invalidateValues { it.uri.toString() == url }.firstOrNull() ?: return
+-        onInvalidated(removed, "url")
++        resolvedUris.invalidateValues { it.uri.toString() == url }.forEach { onInvalidated(it, "url") }
+     }
+ 
+     /** 按音轨 URI（`melox://track/...`）作废解析结果，供播放器原地重开前调用。 */
+@@ -378,11 +377,8 @@
+     }
+ 
+     private fun onInvalidated(removed: ResolvedRequest, via: String) {
+-        Log.i(
+-            TAG,
+-            "Invalidate stale link via=$via thirdParty=${removed.fallbackRequest != null} " +
+-                "url=${removed.uri.toString().take(72)}",
+-        )
++        if (removed.lxMediaKey != null) lxUserPlayback?.rejectLink(removed.uri.toString())
++        Log.i(TAG, "Invalidate stale link via=$via thirdParty=${removed.fallbackRequest != null}")
+         // 通道层缓存也要清：B 站 resolved 有 3 分钟 TTL、pyncmd 干脆没有 TTL，
+         // 留着的话重解析会原样交回同一条死链。
+         removed.fallbackRequest?.let { thirdPartyCoordinator.invalidate(it) }

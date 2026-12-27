@@ -74,3 +74,21 @@ internal fun lxNegotiatedQualities(requested: String, negotiate: (String) -> Str
     val allowed = lxQualityFallbacks(requested)
     return allowed.asSequence().map(negotiate).filter { it in allowed }.distinct()
 }
+
+/** Small bounded negative cache. Never persist signed URLs or wall-clock timestamps. */
+internal class LxFailedLinks(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
+    private val failed = linkedMapOf<String, Long>()
+
+    @Synchronized fun reject(url: String) {
+        failed.remove(url)
+        failed[url] = nowMs()
+        if (failed.size > 64) failed.remove(failed.keys.first())
+    }
+
+    @Synchronized fun accepts(url: String): Boolean {
+        val time = failed[url] ?: return true
+        if (nowMs() - time < 15_000L) return false
+        failed.remove(url)
+        return true
+    }
+}

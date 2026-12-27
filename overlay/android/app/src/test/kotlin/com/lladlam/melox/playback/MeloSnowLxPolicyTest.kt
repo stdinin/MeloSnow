@@ -83,4 +83,17 @@ class MeloSnowLxPolicyTest {
         assertEquals(listOf("128k"), lxNegotiatedQualities("master") { "128k" }.toList())
         assertTrue(lxNegotiatedQualities("128k") { "flac" }.none())
     }
+
+    @Test fun failedUrlDoesNotBlockARefreshedLinkAndExpires() {
+        var clock = 1L
+        val failures = LxFailedLinks { clock }
+        failures.reject("stale")
+        assertFalse(failures.accepts("stale"))
+        assertTrue(failures.accepts("fresh"))
+        clock += 15000
+        assertTrue(failures.accepts("stale"))
+        repeat(65) { failures.reject(it.toString()) }
+        assertTrue(failures.accepts("0"))
+        assertFalse(failures.accepts("64"))
+    }
 }
