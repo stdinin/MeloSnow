@@ -1,0 +1,88 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserScriptContract.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserScriptContract.kt
+@@ -1,5 +1,6 @@
+ package com.lladlam.melox.core.provider.lxuser
+
++import com.lladlam.melox.core.music.model.AudioQualityTier
+ import com.lladlam.melox.core.music.model.MusicTrack
+ import com.lladlam.melox.core.music.model.ProviderTrackMetadata
+ import com.lladlam.melox.core.music.model.lxKugouQualityKeys
+@@ -30,15 +31,32 @@
+     }
+     val migu = if (sourceCode == "mg") com.lladlam.melox.core.network.LxMiguCatalog.ids(track.id) else null
+     val kg = if (sourceCode == "kg") track.providerMetadata as? ProviderTrackMetadata.Kugou else null
+-    val songId = migu?.first ?: kg?.audioId?.toString() ?: track.id.value
++    val mgMetadata = if (sourceCode == "mg") track.providerMetadata as? ProviderTrackMetadata.Migu else null
++    // Use the native identifiers even when a stored track has a different wrapper ID.
++    val nativeId = when (sourceCode) {
++        "wy" -> (track.providerMetadata as? ProviderTrackMetadata.Netease)?.numericId?.toString()
++        "tx" -> (track.providerMetadata as? ProviderTrackMetadata.QQMusic)?.songMid
++        "kw" -> (track.providerMetadata as? ProviderTrackMetadata.Kuwo)?.mid?.toString()
++        "kg" -> kg?.audioId?.toString() ?: kg?.hash
++        else -> null
++    }
++    val songId = migu?.first ?: nativeId?.takeIf(String::isNotBlank) ?: track.id.value
+     val albumId = track.album?.id?.value.orEmpty()
+     // Retain each advertised file hash, rather than passing the default hash for every quality.
+     val qualityMap: Map<String, Map<String, Any?>> = if (kg != null && kg.qualityVariants.isNotEmpty()) {
+         lxKugouQualityKeys.mapNotNull { label ->
+             kg.qualityVariants[label]?.let { variant ->
+-                label to mapOf("size" to lxKugouSize(variant.sizeBytes), "hash" to variant.hash)
++                label to mapOf("size" to lxCatalogSize(variant.sizeBytes), "hash" to variant.hash)
+             }
+         }.toMap()
++    } else if (mgMetadata != null && mgMetadata.audioFormats.isNotEmpty()) {
++        listOf(
++            AudioQualityTier.Standard to "128k",
++            AudioQualityTier.High to "320k",
++            AudioQualityTier.Lossless to "flac",
++            AudioQualityTier.HiResolution to "flac24bit",
++        ).filter { (tier, _) -> mgMetadata.audioFormats.containsKey(tier) }
++            .associate { (tier, label) -> label to mapOf("size" to mgMetadata.audioFormats[tier]?.let(::lxCatalogSize)) }
+     } else {
+         // Legacy records lack the quality catalogue. Preserve their existing request hint.
+         mapOf(quality to buildMap {
+@@ -66,8 +84,15 @@
+         else -> emptyMap()
+     }
+
++    val miguFields = if (migu != null) mapOf(
++        "copyrightId" to migu.second,
++        "lrcUrl" to mgMetadata?.lrcUrl,
++        "mrcUrl" to mgMetadata?.mrcUrl,
++        "trcUrl" to mgMetadata?.trcUrl,
++    ) else emptyMap()
++
+     val nestedMeta = buildMap {
+-        migu?.let { put("copyrightId", it.second) }
++        putAll(miguFields)
+         put("songId", songId)
+         put("albumName", track.album?.name ?: "")
+         put("picUrl", track.artworkUrl)
+@@ -92,7 +117,7 @@
+     return mapOf(
+         // Flat LX contract fields (toOldMusicInfo).
+         "name" to track.title,
+-        "singer" to track.artistText,
++        "singer" to track.artists.joinToString("、") { it.name }.ifBlank { track.artistText },
+         "source" to sourceCode,
+         "songmid" to songId,
+         "interval" to interval,
+@@ -102,7 +127,7 @@
+         "albumId" to (sourceFields["albumId"] ?: albumId),
+         "types" to qualityEntry,
+         "_types" to qualityMap,
+-    ) + sourceFields + (migu?.let { mapOf("copyrightId" to it.second) } ?: emptyMap()) + mapOf(
++    ) + sourceFields + miguFields + mapOf(
+         // MeloX/compat superset; not part of the flat LX contract.
+         "id" to songId,
+         "mid" to songId,
+@@ -116,7 +141,7 @@
+ }
+
+ /** Format advertised byte counts in LX's binary units without locale-dependent decimals. */
+-private fun lxKugouSize(bytes: Long): String {
++private fun lxCatalogSize(bytes: Long): String {
+     var amount = bytes.toDouble()
+     val units = listOf("B", "KiB", "MiB", "GiB", "TiB")
+     var index = 0
