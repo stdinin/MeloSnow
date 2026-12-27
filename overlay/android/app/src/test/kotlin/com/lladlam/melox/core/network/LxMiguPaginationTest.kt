@@ -19,4 +19,16 @@ class LxMiguPaginationTest {
         assertFalse(page(size = 3).hasMore)
         assertFalse(page(total = 2L).hasMore)
     }
+
+    @Test fun malformedResultContainersAreNotSuccessfulEmptyPages() {
+        fun parse(data: String) = LxMiguCatalog.parse(
+            JSONObject("""{"code":"000000","songResultData":$data}"""), 1, 20
+        )
+        for (bad in listOf("[]", """{"resultList":{}}""", """{"resultList":"error"}""")) {
+            assertThrows(java.io.IOException::class.java) { parse(bad) }
+        }
+        for (empty in listOf("null", "{}", """{"resultList":null}""", """{"resultList":[]}""")) {
+            assertTrue(parse(empty).items.isEmpty())
+        }
+    }
 }

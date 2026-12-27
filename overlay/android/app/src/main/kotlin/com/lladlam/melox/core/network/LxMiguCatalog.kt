@@ -105,8 +105,10 @@ internal object LxMiguCatalog {
 
     fun parse(root: JSONObject, page: Int, size: Int): MusicPage<MusicTrack> {
         if (root.optString("code") != "000000") throw IOException("咪咕搜索未返回有效结果")
-        val data = root.optJSONObject("songResultData") ?: return MusicPage(emptyList(), page, size, 0)
-        val groups = data.optJSONArray("resultList") ?: JSONArray()
+        if (root.isNull("songResultData")) return MusicPage(emptyList(), page, size, 0)
+        val data = root.optJSONObject("songResultData") ?: throw IOException("咪咕搜索结果格式异常")
+        val groups = if (data.isNull("resultList")) JSONArray() else
+            data.optJSONArray("resultList") ?: throw IOException("咪咕搜索列表格式异常")
         val seen = mutableSetOf<String>()
         val rows = buildList {
             for (i in 0 until groups.length()) {
