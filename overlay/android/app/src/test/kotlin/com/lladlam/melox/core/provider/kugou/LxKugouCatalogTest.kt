@@ -27,4 +27,11 @@ class LxKugouCatalogTest {
         assertEquals("50", url.queryParameter("pagesize"))
         assertNull(url.queryParameter("rankid"))
     }
+    @Test fun singerUsesItsOwnIdentifier() {
+        val url = kgCollectionUrl("singer", id, 3, 50)
+        assertEquals("23", url.queryParameter("singerid"))
+        assertEquals("3", url.queryParameter("page"))
+        assertEquals("50", url.queryParameter("pagesize"))
+        assertNull(url.queryParameter("rankid"))
+    }
 }
