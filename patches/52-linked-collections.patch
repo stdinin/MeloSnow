@@ -1,0 +1,14 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/LinkedPluginLibrary.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/LinkedPluginLibrary.kt
+@@ -54,6 +54,11 @@
+         }
+     }
+ 
++    suspend fun collections(context: Context?, source: MusicSource, matchesGrant: (Map<String, String>) -> Boolean,
++        user: () -> String?): LinkedCollections? = read(context, source, user, matchesGrant) { binding, guard ->
++        LinkedCollections(source, this) { binding.enabled.value && guard() }
++    }
++
+     suspend fun playlists(context: Context?, source: MusicSource, page: Int, size: Int,
+         matchesGrant: (Map<String, String>) -> Boolean = { true },
+         acceptsSelection: (PluginMusicProvider, String?) -> Boolean = { _, _ -> true }, user: () -> String?): MusicPage<MusicPlaylistSummary>? {

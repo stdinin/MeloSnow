@@ -36,6 +36,18 @@ class ImportedCollectionsTest {
         }
     }
 
+    @Test fun linkedImportsOnlyAcceptCatalogIdsFromTheSelectedPlugin() {
+        val plugin = requireNotNull(SourceId.parse("plugin:example.test"))
+        val id = MusicResourceId(plugin, "123")
+        for (platform in listOf(MusicSource.QQMusic, MusicSource.Kuwo, MusicSource.Kugou)) {
+            assertEquals(MusicResourceId(platform, "123"), collectionCatalogId(platform, plugin, id))
+        }
+        assertThrows(IllegalArgumentException::class.java) { collectionCatalogId(MusicSource.QQMusic, plugin, row.id) }
+        val mid = MusicResourceId(plugin, "A012b")
+        assertEquals("A012b", collectionCatalogId(MusicSource.QQMusic, plugin, mid).value)
+        assertThrows(IllegalArgumentException::class.java) { collectionCatalogId(MusicSource.Kugou, plugin, mid) }
+    }
+
     @Test fun artistPagesKeepSourceAndStopAtEnd() = runBlocking {
         val next = row.copy(id = MusicResourceId(source, "79"))
         val cards = store.collect(source, {}) { page ->
