@@ -6,8 +6,10 @@ import java.util.Locale
 
 // Adapted from lx-music-mobile c7ea485 (Apache-2.0), src/store/search/music/action.ts
 // and src/utils/common.ts. Keep each source's ID and preserve provider order for ties.
+private val searchWhitespace = Regex("[\\s\\p{Z}]+")
+
 private fun searchText(text: String) = text.take(512).trim().lowercase(Locale.ROOT)
-    .replace(Regex("\\s+"), " ").take(192)
+    .replace(searchWhitespace, " ").take(192)
 
 private fun similarity(query: String, candidate: String): Double {
     if (query.isEmpty() || candidate.isEmpty()) return 0.0

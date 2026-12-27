@@ -27,4 +27,13 @@ class LxSearchOrderTest {
         val other = song(MusicSource.Kuwo, "Demo (Live)", "2")
         assertEquals(listOf(other, a), lxSearchOrder("Demo", listOf(other, a, a)))
     }
+
+    @Test fun exactTitleKeepsItsRankWithFullWidthOrNonBreakingSpaces() {
+        val exact = song(MusicSource.Kugou, "Demo 示例")
+        for (space in listOf("\u3000", "\u00a0", " \u3000\t")) {
+            assertEquals(listOf(exact, a), lxSearchOrder("Demo${space}示例", listOf(exact, a)))
+            val pasted = exact.copy(title = "Demo${space}示例")
+            assertEquals(listOf(pasted, a), lxSearchOrder("Demo 示例", listOf(pasted, a)))
+        }
+    }
 }
