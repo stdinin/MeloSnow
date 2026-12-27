@@ -1,0 +1,27 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
+@@ -46,7 +46,7 @@
+     LyricsCapability,
+     UserLibraryCapability,
+     AccountProfileCapability,
+-    PlaylistCapability {
++    PlaylistCapability, com.lladlam.melox.core.music.provider.AlbumCapability {
+     override val source: MusicSource = MusicSource.Kuwo
+     override val displayName: String = source.displayName
+     override val capabilities: Set<MusicCapability> = setOf(
+@@ -55,10 +55,15 @@
+         MusicCapability.Lyrics,
+         MusicCapability.Library,
+         MusicCapability.Playlists,
++        MusicCapability.Albums,
+     )
+ 
+     private val appContext = context.applicationContext
+     private val api = KuwoApiClient(httpClient, appContext, MediaStreamDurationProbe(context, httpClient).let { probe -> { url, headers -> probe.durationMs(url, headers) } })
++    private val lxCatalog = LxKuwoCatalog(httpClient, api::parseSearchTrack)
++    override suspend fun albumDetail(album: com.lladlam.melox.core.music.model.MusicAlbumSummary, page: Int, pageSize: Int) =
++        lxCatalog.album(album, page, pageSize)
++
+     private val playlists = KuwoPlaylistClient(sessionProvider, httpClient)
+     private val lyricsClient = KuwoLyricsClient(httpClient)
+ 
