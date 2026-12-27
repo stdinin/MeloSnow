@@ -75,4 +75,18 @@ class LxQqCatalogTest {
             assertThrows(IllegalArgumentException::class.java) { runBlocking { client.playlist(invalid, 1, 30) } }
         }
     }
+
+    @Test fun typedSearchKeepsResultsSeparateAndTagsPublicPlaylists() = runBlocking {
+        val client = catalog("""{"body":{"songlist":{"list":[{"dissid":"42","dissname":"Public"}]}},"meta":{"sum":1}}""") {
+            val params = it.getJSONObject("param")
+            assertEquals("中文 + abc", params.getString("query"))
+            assertEquals(3, params.getInt("search_type"))
+        }
+        val row = client.search(" 中文 + abc ", 1, 30, 3, parser::parsePublicPlaylist).items.single()
+        assertEquals(TX_PUBLIC + "42", row.id.value)
+        assertEquals(false, row.isEditable)
+        assertTrue(client.search(" ", 1, 30, 2, parser::parseAlbum).items.isEmpty())
+        val artists = catalog("""{"body":{"item_singer":[{"mid":"m","name":"A"}]}}""") {}
+        assertEquals("m", artists.search("a", 1, 30, 1, parser::parseArtist).items.single().id.value)
+    }
 }

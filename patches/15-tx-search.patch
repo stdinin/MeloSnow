@@ -1,0 +1,63 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
+@@ -133,24 +133,13 @@
+         lxSearch.search(query, page, pageSize, { row -> catalog.parseTrack(row, assumePlayable = true) })
+ 
+     override suspend fun searchPlaylists(query: String, page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
+-        LegacyQQMusicCatalog.search(context, MusicCapability.Playlists, page, pageSize,
+-            fetch = { provider, index, size -> provider.searchPlaylists(query, index, size) },
+-            remap = { row, legacyId -> row.copy(id = legacyId(row.id), isEditable = null) },
+-        ) ?: catalog.searchPlaylists(query, page, pageSize)
++        lxCatalog.search(query, page, pageSize, 3, catalog::parsePublicPlaylist)
+ 
+     override suspend fun searchAlbums(query: String, page: Int, pageSize: Int): MusicPage<MusicAlbumSummary> =
+-        LegacyQQMusicCatalog.search(context, MusicCapability.Albums, page, pageSize,
+-            fetch = { provider, index, size -> provider.searchAlbums(query, index, size) },
+-            remap = { row, legacyId ->
+-                row.copy(id = legacyId(row.id), artists = row.artists.map { it.copy(id = it.id?.let(legacyId)) })
+-            },
+-        ) ?: catalog.searchAlbums(query, page, pageSize)
++        lxCatalog.search(query, page, pageSize, 2, catalog::parseAlbum)
+ 
+     override suspend fun searchArtists(query: String, page: Int, pageSize: Int): MusicPage<MusicArtistSummary> =
+-        LegacyQQMusicCatalog.search(context, MusicCapability.Artists, page, pageSize,
+-            fetch = { provider, index, size -> provider.searchArtists(query, index, size) },
+-            remap = { row, legacyId -> row.copy(id = legacyId(row.id)) },
+-        ) ?: catalog.searchArtists(query, page, pageSize)
++        lxCatalog.search(query, page, pageSize, 1, catalog::parseArtist)
+ 
+     override suspend fun lyrics(track: MusicTrack): LyricsDocument {
+         val rich = runCatching { richLyrics.lyrics(track) }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicCatalogClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicCatalogClient.kt
+@@ -295,6 +295,12 @@
+             .takeIf { it >= 0 }
+             ?: firstLong(data, "sum", "total", "total_num").takeIf { it >= 0 }
+ 
++    internal fun parsePublicPlaylist(item: JSONObject): MusicPlaylistSummary? {
++        val row = parsePlaylist(item) ?: return null
++        val tid = row.id.value.toLongOrNull()?.takeIf { it > 0 } ?: return null
++        return row.copy(id = MusicResourceId(MusicSource.QQMusic, TX_PUBLIC + tid), isEditable = false)
++    }
++
+     private fun parsePlaylist(item: JSONObject): MusicPlaylistSummary? {
+         val id = firstString(item, "dissid", "dissId", "playlistId", "tid", "id")
+             .ifBlank { firstLong(item, "dissid", "dissId", "playlistId", "tid", "id").takeIf { it > 0 }?.toString().orEmpty() }
+@@ -310,7 +316,7 @@
+         )
+     }
+ 
+-    private fun parseAlbum(item: JSONObject): MusicAlbumSummary? {
++    internal fun parseAlbum(item: JSONObject): MusicAlbumSummary? {
+         val mid = firstString(item, "albumMid", "albumMID", "albummid", "mid")
+         val numeric = firstLong(item, "albumId", "albumID", "id").takeIf { it > 0 }?.toString()
+         val id = mid.ifBlank { numeric.orEmpty() }
+@@ -335,7 +341,7 @@
+         )
+     }
+ 
+-    private fun parseArtist(item: JSONObject): MusicArtistSummary? {
++    internal fun parseArtist(item: JSONObject): MusicArtistSummary? {
+         val mid = firstString(item, "singerMid", "singerMID", "mid")
+         if (mid.isBlank()) return null
+         val name = firstString(item, "singerName", "name", "title")

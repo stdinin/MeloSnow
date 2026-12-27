@@ -117,6 +117,31 @@ internal class LxQqCatalog(
         val result = songs(data, index, limit, "songlist")
         MusicPlaylistDetail(row, result.items, result.total, result.hasMore, preservesRepeatedTracks = true)
     }
+
+    suspend fun <T : Any> search(query: String, page: Int, size: Int, type: Int, parse: (JSONObject) -> T?) =
+        runInterruptible(Dispatchers.IO) {
+            val keys = when (type) {
+                1 -> listOf("singer", "item_singer")
+                2 -> listOf("album", "item_album")
+                3 -> listOf("songlist", "item_songlist", "playlist")
+                else -> throw IllegalArgumentException("Unsupported QQ catalog search")
+            }
+            val index = page.coerceAtLeast(1)
+            val limit = size.coerceIn(1, 50)
+            if (query.isBlank()) return@runInterruptible MusicPage<T>(emptyList(), index, limit, 0L)
+            val params = JSONObject().put("query", query.trim()).put("search_type", type)
+                .put("num_per_page", limit).put("page_num", index).put("highlight", 0)
+                .put("remoteplace", "txt.newclient.top")
+                .put("searchid", java.util.UUID.randomUUID().toString().replace("-", "").uppercase() + (10000..99999).random())
+            val data = request("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", params, 11, 0)
+            val body = data.getJSONObject("body")
+            val list = keys.firstNotNullOfOrNull { body.optJSONArray(it) ?: body.optJSONObject(it)?.optJSONArray("list") }
+                ?: throw IOException("QQ 音乐分类搜索缺少结果列表")
+            val rows = (0 until list.length()).mapNotNull { list.optJSONObject(it)?.let(parse) }
+            val total = data.optJSONObject("meta")?.optLong("sum", -1L)?.takeIf { it >= 0 }
+            MusicPage(rows, index, limit, total, list.length() > 0 &&
+                (total?.let { index.toLong() * limit < it } ?: (list.length() == limit)))
+        }
 }
 
 internal fun qqGuestClient(client: OkHttpClient) = client.newBuilder()
