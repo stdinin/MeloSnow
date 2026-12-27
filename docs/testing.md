@@ -1,5 +1,30 @@
 # MeloSnow 验证记录 · 2026-12-27
 
+## 本轮集成
+
+| 代码 | 构建 | 通过 | 跳过 | 失败或错误 |
+| --- | --- | ---: | ---: | ---: |
+| 37a8ca4 · QQ 目录与播放顺序 | [#23](https://github.com/stdinin/MeloSnow/actions/runs/52111298273) | 1592 | 5 | 0 |
+| 3cb16cc · 本机导入、发现分类与公开歌单 | [#31](https://github.com/stdinin/MeloSnow/actions/runs/52112636958) | 1600 | 5 | 0 |
+| [921de89](https://github.com/stdinin/MeloSnow/commit/921de8936ec5ffa472dfb7e28feaed7469fe9282) · 批次恢复、录音匹配与元数据 | [#37](https://github.com/stdinin/MeloSnow/actions/runs/52113603581) | 1608 | 5 | 0 |
+
+第 37 次构建已完成 testDebugUnitTest 和 assembleDebug。下载 debug-results 后检查了 ZIP 和内部 APK 的完整性。共 343 份 JUnit XML，1613 项。跳过项来自 JapaneseG2pGoldenTest、PackagedLoginTest、PluginManagerTest、QQMusicRichLyricsIntegrationTest 和 BsPatchTest。
+
+- 目录覆盖 29 项，含网易云 4 项、酷我 6 项、酷狗 5 项、QQ 音乐 11 项、多平台歌曲搜索 3 项。播放策略和匹配 9 项，本机导入 7 项。以上 45 项均通过。
+- ZIP 的 SHA-256 与 GitHub 返回的摘要一致，为 `1ee1a8c914aa41e5b05ed039f8d932f4ba89374e2e1b33eb7258b038526188fe`。
+- app-arm64-v8a-debug.apk 共 69,061,335 字节，SHA-256 为 `015ece015de36bee032124a4d8e7f488286eabbc54e8c0a9744940335a051fa7`。构建使用调试签名，跨构建覆盖安装未验证。
+- 同一分支继续推送时，排队中的较早构建可能被替换。这里只列实际通过且已解包检查的构建。
+
+## 真机待验收
+
+1. 安装调试版，用各平台的公开查询检查搜索分组、分页、同名作品、分类切换、歌词和封面。核对范围见[目录说明](catalog.md)。
+2. 用本人有权使用的账号依次导入同名歌单、空歌单、跨页大歌单和含重复项的歌单。中途切换账号、停止以及重启应用，确认旧副本可读，未完成任务只在原账号出现。重新导入后检查数量、排序和封面。
+3. 在本地歌单页搜索副本，测试左滑取消及确认移除。检查原平台与统一收藏不变，且退出登录后仍可读取保留的副本。
+4. 用获授权的脚本和测试媒体验证原平台命中、跨平台同名歌曲、不同版本、优先源失败、音质上限、快速切换、拖动和后台通知。初始化和模拟响应无法证明实际播放可用。
+5. 检查手机、平板分栏、横竖屏切换及返回栈。当前沿用宿主页面，未完成全量设备验收。
+
+## 早期构建
+
 验证代码 [1f5cf3c](https://github.com/stdinin/MeloSnow/commit/1f5cf3c0a2783b5cf17644506922976f94a4e369) · [GitHub Actions](https://github.com/stdinin/MeloSnow/actions/runs/52106099516)
 
 - 原版 MeloX 的 [baseline](https://github.com/stdinin/MeloSnow/actions/runs/52103837816/job/161110781457) 完成 testDebugUnitTest、assembleDebug。早期运行有 Java heap space 错误。现已将 GitHub Actions 的堆上限设为 4 GB，分别运行单测和打包。
@@ -7,10 +32,3 @@
 - 新增 LxWyCatalogTest 4 项、LxSongSearchTest 2 项、MeloSnowLxPolicyTest 4 项全部通过。修复早期的占位歌词和请求失败回退后，原有 NeteaseLyricsFallbackTest 5 项通过。未移除原有用例。
 - 跳过项分别来自 JapaneseG2pGoldenTest、PackagedLoginTest、PluginManagerTest、QQMusicRichLyricsIntegrationTest、BsPatchTest。未据此认定在线请求通过。
 - app-arm64-v8a-debug.apk 为调试版，68989303 字节。SHA-256 为 7a800336ab99dd97fbfd05f5f53dfea664597cacb5bab965515a756fa2cef166。构建机调试签名不保证跨运行覆盖安装，未配置固定发布签名。
-
-## 真机待验收
-
-1. 首次安装后验证本地文件、授权关闭和未导入脚本三个场景。开启第三方音源，按授权导入脚本。仅会员兜底与纯 LX 策略互斥。
-2. 用自己的测试曲目检查 wy、kw、kg、tx 查询、切页、歌手版本与来源 ID，逐项核对 wy 榜单、分类、专辑、歌手、歌单顺序和歌词。其他平台的非歌曲目录仍有原版入口。
-3. 使用合法测试资源验证两种播放 URI、首个脚本失败、音质降级、停用、改序、过期刷新、快速切歌、拖动及后台通知。初始化成功不能替代实际出声验证。
-4. 本阶段不覆盖账号导入、全局 UI 和平板布局改造。仅复用原有设置组件增加脚本管理操作。
