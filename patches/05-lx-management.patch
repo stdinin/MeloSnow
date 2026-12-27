@@ -1,0 +1,164 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderServicesScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderServicesScreen.kt
+@@ -144,6 +144,7 @@
+     var membershipFallbackOnly by remember { mutableStateOf(ThirdPartyMusicSourceConsentStore.membershipFallbackOnly(context)) }
+     var showThirdPartySourceConsent by remember { mutableStateOf(false) }
+     var showThirdPartySourceAgreement by remember { mutableStateOf(false) }
++    var manageLxId by remember { mutableStateOf<String?>(null) }
+     var lxSources by remember { mutableStateOf(LxUserSourceStore.list(context)) }
+     var showLxImportDialog by remember { mutableStateOf(false) }
+     var lxImportUrl by remember { mutableStateOf("") }
+@@ -525,7 +526,7 @@
+             if (thirdPartySourcesEnabled) {
+                 MeloXPreferenceRow(
+                     title = stringResource(R.string.provider_membership_fallback),
+-                    subtitle = stringResource(R.string.provider_membership_fallback_subtitle),
++                    subtitle = if (membershipFallbackOnly) "当前仅用洛雪，此选项会暂停在线解析" else stringResource(R.string.provider_membership_fallback_subtitle),
+                     leading = { Spacer(Modifier.width(25.dp)) },
+                     trailing = {
+                         MeloXGlassToggle(
+@@ -567,12 +568,14 @@
+                             source.metadata.author,
+                             source.metadata.expirationTime?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.provider_expires, it) },
+                         ).joinToString(" · "),
+-                        detail = stringResource(R.string.provider_delete),
+                         leading = { Spacer(Modifier.width(25.dp)) },
+-                        onClick = {
+-                            LxUserSourceStore.remove(context, source.id)
+-                            lxSources = LxUserSourceStore.list(context)
++                        trailing = {
++                            MeloXGlassToggle(checked = source.enabled, onCheckedChange = { enabled ->
++                                LxUserSourceStore.setEnabled(context, source.id, enabled)
++                                lxSources = LxUserSourceStore.list(context)
++                            })
+                         },
++                        onClick = { manageLxId = source.id },
+                     )
+                 }
+             }
+@@ -703,6 +706,68 @@
+             onDismiss = { showThirdPartySourceAgreement = false },
+         )
+     }
++    lxSources.firstOrNull { it.id == manageLxId && thirdPartySourcesEnabled }?.let { source ->
++        val index = lxSources.indexOf(source)
++        var lxProbe by remember(source.id) { mutableStateOf<String?>(null) }
++        MeloXAlertDialog(visible = true, onDismiss = { manageLxId = null },
++            title = source.metadata.name ?: source.id) { close ->
++            Text("优先级 ${index + 1} / ${lxSources.size}", modifier = Modifier.padding(top = 8.dp))
++            if (source.enabled) {
++                MeloXGlassButton(onClick = {
++                    if (lxProbe != "检测中…") {
++                        lxProbe = "检测中…"
++                        scope.launch {
++                            lxProbe = try {
++                                withContext(Dispatchers.IO) {
++                                    check(ThirdPartyMusicSourceConsentStore.enabled(context))
++                                    check(LxUserSourceStore.enabled(context).any { it.id == source.id })
++                                    val code = requireNotNull(LxUserSourceStore.script(context, source.id))
++                                    val runtime = com.lladlam.melox.core.provider.lxuser.LxUserRuntime.session(source.id, code)
++                                    listOf("wy", "tx", "kw", "kg").filter {
++                                        runtime.supportsSource(it) && runtime.supportsAction(it, "musicUrl")
++                                    }.joinToString(" · ").ifBlank { "未发现可用的播放接口" }
++                                }
++                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
++                                throw cancelled
++                            } catch (_: Exception) {
++                                "脚本初始化失败"
++                            }
++                        }
++                    }
++                }, modifier = Modifier.fillMaxWidth(), style = MeloXGlassButtonStyle.Plain) {
++                    Text("检查脚本能力")
++                }
++                lxProbe?.let { Text(it, fontSize = 13.sp) }
++            }
++            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
++                for (step in listOf(-1, 1)) {
++                    if (index + step in lxSources.indices) {
++                        MeloXGlassButton(onClick = {
++                            LxUserSourceStore.move(context, source.id, step)
++                            lxSources = LxUserSourceStore.list(context)
++                        }, modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.Plain) {
++                            Text(if (step < 0) "上移" else "下移")
++                        }
++                    }
++                }
++            }
++            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
++                MeloXGlassButton(onClick = { close { manageLxId = null } },
++                    modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.Plain) {
++                    Text(stringResource(R.string.action_cancel))
++                }
++                MeloXGlassButton(onClick = {
++                    close {
++                        LxUserSourceStore.remove(context, source.id)
++                        lxSources = LxUserSourceStore.list(context)
++                        manageLxId = null
++                    }
++                }, modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.Plain) {
++                    Text(stringResource(R.string.provider_delete))
++                }
++            }
++        }
++    }
+     MeloXAlertDialog(visible = showLxImportDialog, onDismiss = { showLxImportDialog = false }, title = stringResource(R.string.provider_import_lx)) {
+         Text(
+             stringResource(R.string.provider_import_lx_hint),
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserSourceStore.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserSourceStore.kt
+@@ -25,6 +25,7 @@
+                 add(
+                     LxUserSourceRecord(
+                         id = id,
++                        enabled = item.optBoolean("enabled", true),
+                         metadata = LxUserScriptMetadata(
+                             name = item.optString("name").takeIf(String::isNotBlank),
+                             version = item.optString("version").takeIf(String::isNotBlank),
+@@ -39,6 +40,24 @@
+         }
+     }
+ 
++    fun enabled(context: Context) = list(context).filter { it.enabled }
++
++    @Synchronized
++    fun setEnabled(context: Context, id: String, enabled: Boolean) {
++        saveList(context, list(context).map { if (it.id == id) it.copy(enabled = enabled) else it })
++        if (!enabled) LxUserRuntime.evict(id)
++    }
++
++    @Synchronized
++    fun move(context: Context, id: String, delta: Int) {
++        val records = list(context).toMutableList()
++        val index = records.indexOfFirst { it.id == id }
++        if (delta !in setOf(-1, 1) || index < 0 || index + delta !in records.indices) return
++        records.add(index + delta, records.removeAt(index))
++        saveList(context, records)
++    }
++
++    @Synchronized
+     fun import(context: Context, script: String): LxUserSourceRecord {
+         val normalizedScript = script.removePrefix("\uFEFF")
+         require(normalizedScript.toByteArray(Charsets.UTF_8).size <= MaxScriptBytes) { "音乐源脚本过大（最大 9 MB）" }
+@@ -59,6 +78,7 @@
+         File(File(context.applicationContext.filesDir, "lx-user-sources"), "$id.js")
+             .takeIf(File::isFile)?.readText(Charsets.UTF_8)
+ 
++    @Synchronized
+     fun remove(context: Context, id: String) {
+         val app = context.applicationContext
+         File(File(app.filesDir, "lx-user-sources"), "$id.js").delete()
+@@ -71,6 +91,7 @@
+             records.forEach { record ->
+                 put(JSONObject().apply {
+                     put("id", record.id)
++                    put("enabled", record.enabled)
+                     put("name", record.metadata.name.orEmpty())
+                     put("version", record.metadata.version.orEmpty())
+                     put("author", record.metadata.author.orEmpty())
+@@ -102,4 +123,5 @@
+ data class LxUserSourceRecord(
+     val id: String,
+     val metadata: LxUserScriptMetadata,
++    val enabled: Boolean = true,
+ )

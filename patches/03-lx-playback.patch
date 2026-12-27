@@ -15,6 +15,24 @@
      /** Returns the best quality this source declared through lx.send(inited, ...). */
 --- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
 +++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -40,7 +40,7 @@
+     private val appContext = context.applicationContext
+     private val inFlight = ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<LxUserPlaybackResult?>>()
+ 
+-    fun cacheIdentity(): String = LxUserSourceStore.list(appContext).joinToString("|") { it.id }
++    fun cacheIdentity(): String = LxUserSourceStore.enabled(appContext).joinToString("|") { it.id }
+ 
+     internal fun resolveArtwork(track: MusicTrack): String? =
+         resolveAction(track, "pic")?.let { value ->
+@@ -78,7 +78,7 @@
+             else -> return null
+         }
+         val song = buildLxMusicInfo(track, sourceCode, AudioQualityTier.Standard.toLxQuality())
+-        for (record in LxUserSourceStore.list(appContext)) {
++        for (record in LxUserSourceStore.enabled(appContext)) {
+             val script = LxUserSourceStore.script(appContext, record.id) ?: continue
+             val result = runCatching {
+                 val runtime = LxUserRuntime.session(record.id, script)
 @@ -135,7 +135,7 @@
      private fun resolveUncached(track: MusicTrack, quality: AudioQualityTier): LxUserPlaybackResult? {
          val title = track.title
@@ -33,7 +51,32 @@
          }.filter { it in supported }
          Log.d(
              TAG,
-@@ -224,10 +224,10 @@
+@@ -156,7 +156,7 @@
+             val candidate = trackForLxSource(track, code) ?: continue
+             resolveSourceCandidates(candidate, quality, listOf(code))?.let { return it }
+         }
+-        Log.i(TAG, "LX unresolved source=${track.id.source.storageValue} scripts=${LxUserSourceStore.list(appContext).size}")
++        Log.i(TAG, "LX unresolved source=${track.id.source.storageValue} scripts=${LxUserSourceStore.enabled(appContext).size}")
+         return null
+     }
+ 
+@@ -202,7 +202,7 @@
+ 
+     private fun supportedLxSourceCodes(): Set<String> {
+         val supported = linkedSetOf<String>()
+-        for (record in LxUserSourceStore.list(appContext)) {
++        for (record in LxUserSourceStore.enabled(appContext)) {
+             val script = LxUserSourceStore.script(appContext, record.id) ?: continue
+             val runtime = runCatching { LxUserRuntime.session(record.id, script) }.getOrNull() ?: continue
+             for (code in LX_ALL_SOURCES) {
+@@ -218,16 +218,16 @@
+         sourceCodes: List<String>,
+     ): LxUserPlaybackResult? {
+         val lxQuality = quality.toLxQuality()
+-        for (record in LxUserSourceStore.list(appContext)) {
++        for (record in LxUserSourceStore.enabled(appContext)) {
+             val script = LxUserSourceStore.script(appContext, record.id) ?: continue
+             var phase = "load"
              val resolved = runCatching {
                  val runtime = LxUserRuntime.session(record.id, script)
                  phase = "request"
