@@ -16,6 +16,45 @@ import java.util.concurrent.TimeUnit
 internal object LxMiguCatalog {
     val source = requireNotNull(SourceId.parse("migu"))
     private val validId = Regex("[a-zA-Z0-9_-]{1,100}")
+    private val artworkBase = "https://d.musicapp.migu.cn/".toHttpUrl()
+
+    private fun JSONObject.cleanText(key: String): String? =
+        (opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+
+    private fun JSONObject.cleanId(key: String): String? =
+        when (val value = opt(key)) {
+            is Number -> value.toString()
+            is String -> value.trim()
+            else -> null
+        }?.takeIf { validId.matches(it) && !it.equals("null", true) }
+
+    private fun artworkUrl(raw: String): String? {
+        if (raw.length > 4096 || raw.any { it.isISOControl() || it == '\\' }) return null
+        val url = artworkBase.resolve(raw) ?: return null
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+        return url.newBuilder().scheme("https").build().toString()
+    }
+
+    private fun qualityFormats(row: JSONObject): Map<AudioQualityTier, Long?> = buildMap {
+        val formats = row.optJSONArray("audioFormats") ?: return@buildMap
+        for (index in 0 until formats.length()) {
+            val format = formats.optJSONObject(index) ?: continue
+            val quality = when (format.optString("formatType")) {
+                "PQ" -> AudioQualityTier.Standard
+                "HQ" -> AudioQualityTier.High
+                "SQ" -> AudioQualityTier.Lossless
+                "ZQ", "ZQ24" -> AudioQualityTier.HiResolution
+                else -> continue
+            }
+            val size = format.optLong("asize").takeIf { it > 0L }
+                ?: format.optLong("isize").takeIf { it > 0L }
+            if (get(quality) == null) put(quality, size)
+        }
+    }
+
+    // Store the advertised lyric addresses only; search never fetches these resources.
+    private fun JSONObject.lyricUrl(key: String): String? =
+        cleanText(key)?.takeIf { it.length <= 4096 && it.none(Char::isISOControl) }
     private val http by lazy {
         OkHttpClient.Builder().cookieJar(okhttp3.CookieJar.NO_COOKIES)
             .followRedirects(false).callTimeout(10, TimeUnit.SECONDS).build()
@@ -37,7 +76,7 @@ internal object LxMiguCatalog {
     fun ids(id: MusicResourceId): Pair<String, String>? {
         if (id.sourceId != source) return null
         val keys = id.value.split('.')
-        if (keys.size != 2 || !keys.all { validId.matches(it) }) return null
+        if (keys.size != 2 || !keys.all { validId.matches(it) && !it.equals("null", true) }) return null
         return keys[0] to keys[1]
     }
 
@@ -74,22 +113,35 @@ internal object LxMiguCatalog {
                 val group = groups.optJSONArray(i) ?: JSONArray().put(groups.opt(i))
                 for (j in 0 until group.length()) {
                     val row = group.optJSONObject(j) ?: continue
-                    val song = row.optString("songId")
-                    val copyright = row.optString("copyrightId")
-                    val title = row.optString("name").trim()
-                    if (row.isNull("songId") || row.isNull("copyrightId") || row.isNull("name") ||
-                        !validId.matches(song) || !validId.matches(copyright) || title.isBlank() || !seen.add(copyright)) continue
+                    val song = row.cleanId("songId") ?: continue
+                    val copyright = row.cleanId("copyrightId") ?: continue
+                    val title = row.cleanText("name") ?: continue
+                    if (!seen.add(copyright)) continue
                     val singers = row.optJSONArray("singerList") ?: JSONArray()
                     val artists = (0 until singers.length()).mapNotNull { index ->
-                        singers.optJSONObject(index)?.optString("name")?.takeIf { it.isNotBlank() }?.let { MusicArtistRef(name = it) }
+                        singers.optJSONObject(index)?.cleanText("name")?.let { MusicArtistRef(name = it) }
                     }
-                    val image = sequenceOf("img3", "img2", "img1").map { row.optString(it) }
-                        .firstOrNull { it.startsWith("https://") }
-                    val album = row.optString("album").takeIf { it.isNotBlank() }?.let {
-                        MusicAlbumRef(row.optString("albumId").takeIf(validId::matches)?.let { key -> MusicResourceId(source, key) }, it)
+                    val image = sequenceOf("img3", "img2", "img1").mapNotNull { row.cleanText(it) }
+                        .mapNotNull(::artworkUrl).firstOrNull()
+                    val album = row.cleanText("album")?.let {
+                        MusicAlbumRef(row.cleanId("albumId")?.takeUnless { key -> key == "0" }?.let { key -> MusicResourceId(source, key) }, it)
+                    }
+                    val formats = qualityFormats(row)
+                    val bestQuality = formats.keys.maxByOrNull { it.ordinal }
+                    val bestBitrate = when (bestQuality) {
+                        AudioQualityTier.Standard -> 128_000
+                        AudioQualityTier.High -> 320_000
+                        else -> null // FLAC has no fixed advertised bitrate.
                     }
                     add(MusicTrack(MusicResourceId(source, "$song.$copyright"), title, artists, album, image,
-                        row.optLong("duration").takeIf { it in 1L..86400L }?.times(1000L), isrc = lxRecordingCode(row)))
+                        row.optLong("duration").takeIf { it in 1L..86400L }?.times(1000L),
+                        providerMetadata = ProviderTrackMetadata.Migu(
+                            audioFormats = formats,
+                            lrcUrl = row.lyricUrl("lrcUrl"),
+                            mrcUrl = row.lyricUrl("mrcurl") ?: row.lyricUrl("mrcUrl"),
+                            trcUrl = row.lyricUrl("trcUrl"),
+                        ),
+                        bestQuality = bestQuality, bestBitrate = bestBitrate, isrc = lxRecordingCode(row)))
                 }
             }
         }

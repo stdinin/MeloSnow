@@ -57,3 +57,7 @@
 ### 网易云搜索回归
 
 新增 LxNeteaseSearchMetadataTest 四项离线用例，覆盖后续页占位总数、真实空页、替代响应结构、JSON null、同 ID 去重、音质提示以及目录数据。补丁应用及差异检查通过；实际 JVM 与 APK 构建结果以关联 Android 工作流为准。
+
+### 咪咕搜索回归
+
+LxMiguCatalogTest 增加两项合成响应测试，覆盖封面正常化、缺失字段、音质格式及歌词地址的元数据序列化。补丁应用及差异检查通过；实际 JVM 与 APK 构建结果以关联 Android 工作流为准。

@@ -1,0 +1,62 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/model/MeloXTrackJson.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/model/MeloXTrackJson.kt
+@@ -153,8 +153,9 @@
+         "spotify" -> setOf("trackId", "isrc")
+         "youtube" -> setOf("videoId", "setVideoId")
++        "migu" -> setOf("audioFormats", "lrcUrl", "mrcUrl", "trcUrl")
+         "local" -> setOf("contentUri", "fileKey")
+         else -> emptySet()
+     }
+-    private val metadataTypes = setOf("empty", "netease", "qq", "kugou", "kuwo", "apple", "bilibili", "spotify", "youtube", "local")
++    private val metadataTypes = setOf("empty", "netease", "qq", "kugou", "kuwo", "apple", "bilibili", "spotify", "youtube", "migu", "local")
+     private fun copyUnknown(old: JSONObject, fresh: JSONObject, known: Set<String>) {
+         old.keys().asSequence().filter { it !in known }.forEach { fresh.put(it, old.get(it)) }
+@@ -218,4 +219,13 @@
+                 put("videoId", metadata.videoId)
+                 metadata.setVideoId?.let { put("setVideoId", it) }
++            }
++            is ProviderTrackMetadata.Migu -> {
++                put("type", "migu")
++                put("audioFormats", JSONObject().apply {
++                    metadata.audioFormats.forEach { (tier, size) -> put(tier.name, size ?: JSONObject.NULL) }
++                })
++                metadata.lrcUrl?.let { put("lrcUrl", it) }
++                metadata.mrcUrl?.let { put("mrcUrl", it) }
++                metadata.trcUrl?.let { put("trcUrl", it) }
+             }
+             is ProviderTrackMetadata.Local -> {
+@@ -281,4 +291,18 @@
+                 )
+             } ?: ProviderTrackMetadata.Empty
++            "migu" -> {
++                val formats = value.optJSONObject("audioFormats")
++                val sizes = buildMap<AudioQualityTier, Long?> {
++                    for (tier in listOf(AudioQualityTier.Standard, AudioQualityTier.High, AudioQualityTier.Lossless, AudioQualityTier.HiResolution)) {
++                        if (formats?.has(tier.name) == true) {
++                            put(tier, formats.optLong(tier.name).takeIf { it > 0L })
++                        }
++                    }
++                }
++                fun lyricUrl(key: String): String? = (value.opt(key) as? String)?.trim()?.takeIf {
++                    it.isNotEmpty() && !it.equals("null", true) && it.length <= 4096 && it.none(Char::isISOControl)
++                }
++                ProviderTrackMetadata.Migu(sizes, lyricUrl("lrcUrl"), lyricUrl("mrcUrl"), lyricUrl("trcUrl"))
++            }
+             "local" -> {
+                 val contentUri = value.optString("contentUri").takeIf(String::isNotBlank)
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/model/MusicModels.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/model/MusicModels.kt
+@@ -170,3 +170,12 @@
+     ) : ProviderTrackMetadata
+-
++
++    /** Migu search metadata only; sizes are bytes, null means the size was not advertised.
++     * Lyric addresses are untrusted catalog data, never authorization for fetching content. */
++    data class Migu(
++        val audioFormats: Map<AudioQualityTier, Long?> = emptyMap(),
++        val lrcUrl: String? = null,
++        val mrcUrl: String? = null,
++        val trcUrl: String? = null,
++    ) : ProviderTrackMetadata
++
+     data class Local(
