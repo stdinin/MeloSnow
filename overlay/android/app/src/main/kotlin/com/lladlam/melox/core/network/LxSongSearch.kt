@@ -9,14 +9,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import okhttp3.CookieJar
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /** LX mobile musicSearch adapters. Never supply playback or library session clients here. */
@@ -30,12 +27,15 @@ internal class LxSongSearch(client: OkHttpClient, private val platform: String) 
             val limit = size.coerceIn(1, 50)
             val term = query.trim()
             if (term.isEmpty()) return@runInterruptible MusicPage<MusicTrack>(emptyList(), index, limit, 0L)
-            val request = lxSearchRequest(platform, term, index, limit)
-            fun readOnce(): JSONObject = http.newCall(request).execute().use {
+            fun readOnce(): JSONObject = http.newCall(lxSearchRequest(platform, term, index, limit)).execute().use {
                 if (!it.isSuccessful) throw IOException("LX $platform HTTP " + it.code)
                 if (platform == "kw") kwDecodeResponse(it.body) else JSONObject(it.body.string())
             }
-            val response = if (platform == "kw") kwSearchResult(::readOnce) else readOnce()
+            val response = when (platform) {
+                "kw" -> kwSearchResult(::readOnce)
+                "tx" -> lxQqSearchResult(::readOnce)
+                else -> readOnce()
+            }
             val (rows, total, count) = lxSearchRows(platform, response)
             val tracks = rows.mapNotNull(parse).distinctBy { it.id }
             MusicPage(tracks, index, limit, total, count > 0 &&
@@ -54,16 +54,7 @@ internal fun lxSearchRequest(platform: String, query: String, page: Int, limit: 
         "kg" -> builder.url("https://songsearch.kugou.com/song_search_v2?userid=0&clientver=&platform=WebFilter&filter=2&iscorrection=1&area_code=1&privilege_filter=0"
             .toHttpUrl().newBuilder().addQueryParameter("keyword", query)
             .addQueryParameter("page", page.toString()).addQueryParameter("pagesize", limit.toString()).build())
-        "tx" -> {
-            val module = "music.search.SearchCgiService"
-            val param = JSONObject().put("grp", 1).put("query", query).put("search_type", 0)
-                .put("num_per_page", limit).put("page_num", page).put("remoteplace", "txt.newclient.top")
-                .put("searchid", UUID.randomUUID().toString().replace("-", "").uppercase() + (10000..99999).random())
-            val payload = JSONObject().put("comm", JSONObject().put("uin", 0).put("ct", 11).put("cv", 0))
-                .put(module, JSONObject().put("module", module).put("method", "DoSearchForQQMusicDesktop").put("param", param))
-            builder.url("https://u.y.qq.com/cgi-bin/musicu.fcg").header("Referer", "https://y.qq.com/")
-                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-        }
+        "tx" -> return lxQqSongSearchRequest(query, page, limit)
         else -> throw IllegalArgumentException("Unsupported LX platform: $platform")
     }
     return builder.build()
@@ -84,12 +75,9 @@ internal fun lxSearchRows(platform: String, root: JSONObject): Triple<List<JSONO
             total = data.optLong("total", -1L)
         }
         "tx" -> {
-            val result = root.optJSONObject("music.search.SearchCgiService") ?: root.optJSONObject("req") ?: root.getJSONObject("req_0")
-            if (root.optInt("code", 0) != 0 || result.optInt("code", 0) != 0) throw IOException("LX tx 搜索失败")
-            val data = result.getJSONObject("data")
-            val body = data.getJSONObject("body")
-            list = body.optJSONObject("song")?.optJSONArray("list") ?: body.getJSONArray("item_song")
-            total = data.optJSONObject("meta")?.optLong("sum", -1L) ?: -1L
+            val result = lxQqSongRows(root)
+            list = result.first
+            total = result.second
         }
         else -> throw IllegalArgumentException(platform)
     }

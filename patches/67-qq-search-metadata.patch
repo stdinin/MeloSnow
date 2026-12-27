@@ -1,0 +1,107 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/network/RetryInterceptor.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/network/RetryInterceptor.kt
+@@ -36,7 +36,9 @@
+         if (request.header(NO_RETRY_HEADER).equals("true", ignoreCase = true)) {
+             return chain.proceed(request.newBuilder().removeHeader(NO_RETRY_HEADER).build())
+         }
+-        val hosts = QQ_MUSICU_HOSTS.takeIf { request.url.host in it && isMusicuFcGCall(request.url) }
++        val hosts = QQ_MUSICU_HOSTS.takeIf {
++            request.url.host in it && (isMusicuFcGCall(request.url) || isSignedPublicSongSearch(request))
++        }
+         val attempts = maxOf(maxAttempts, hosts?.size ?: 1)
+         var lastException: IOException? = null
+
+@@ -90,11 +92,16 @@
+         val QQ_MUSICU_HOSTS = listOf("u.y.qq.com", "u6.y.qq.com")
+
+         /**
+-         * `musicu.fcg` is the only QQ path that is served more than one way; every
+-         * other endpoint (`client_search_cp`, `fcg_get_profile_homepage.fcg`, ...)
+-         * is host-specific and must not be re-routed.
++         * Preserve existing host rotation for musicu.fcg. Signed song search
++         * is handled separately so other signed calls are never re-routed.
+          */
+         internal fun isMusicuFcGCall(url: okhttp3.HttpUrl): Boolean =
+             url.pathSegments.any { it == "musicu.fcg" }
++
++        internal fun isSignedPublicSongSearch(request: okhttp3.Request): Boolean =
++            request.tag(LxQqPublicSearchTag::class.java) === LxQqPublicSearchTag &&
++                request.method == "POST" &&
++                request.url.pathSegments == listOf("cgi-bin", "musics.fcg") &&
++                request.url.queryParameter("sign")?.startsWith("zzc") == true
+     }
+ }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicCatalogClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicCatalogClient.kt
+@@ -373,9 +373,16 @@
+             )
+         }.ifEmpty { listOf(MusicArtistRef(name = "未知歌手")) }
+         val album = item.optJSONObject("album")
+-        val albumMid = album?.let { firstString(it, "mid", "albumMid") }.orEmpty().ifBlank { firstString(item, "albummid", "albumMid") }
+-        val albumName = album?.let { firstString(it, "name", "title") }.orEmpty().ifBlank { firstString(item, "albumname", "albumName") }
+-        val artwork = albumMid.takeIf(String::isNotBlank)?.let(::albumArtwork)
++        val albumMid = album?.let { firstString(it, "mid", "albumMid") }.orEmpty()
++            .ifBlank { firstString(item, "albummid", "albumMid") }.trim()
++            .takeUnless { it.isBlank() || it == "空" || it.equals("null", ignoreCase = true) }
++        val albumName = album?.let { firstString(it, "name", "title") }.orEmpty()
++            .ifBlank { firstString(item, "albumname", "albumName") }
++            .takeUnless { it.isBlank() || it == "空" || it.equals("null", ignoreCase = true) }
++        val albumImage = albumMid?.let(::albumArtwork)
++        val singerMid = singers.objects().asSequence().map { firstString(it, "mid", "singerMid").trim() }
++            .firstOrNull { it.isNotBlank() && it != "空" && !it.equals("null", ignoreCase = true) }
++        val artwork = albumImage ?: singerMid?.let { "https://y.gtimg.cn/music/photo_new/T001R500x500M000${it}.jpg" }
+         val mediaMid = item.optJSONObject("file")?.optString("media_mid").orEmpty()
+             .ifBlank { firstString(item, "media_mid", "mediaMid") }
+             .takeIf(String::isNotBlank)
+@@ -384,11 +391,11 @@
+             id = MusicResourceId(MusicSource.QQMusic, songMid),
+             title = title,
+             artists = artists,
+-            album = albumName.takeIf(String::isNotBlank)?.let {
++            album = albumName?.let {
+                 MusicAlbumRef(
+-                    id = albumMid.takeIf(String::isNotBlank)?.let { value -> MusicResourceId(MusicSource.QQMusic, value) },
++                    id = albumMid?.let { value -> MusicResourceId(MusicSource.QQMusic, value) },
+                     name = it,
+-                    artworkUrl = artwork,
++                    artworkUrl = albumImage,
+                 )
+             },
+             artworkUrl = artwork,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicSearchQuality.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicSearchQuality.kt
+@@ -12,8 +12,8 @@
+ /**
+  * QQ Music search cards expose available file variants differently across API
+  * revisions. Older payloads use `file.size_flac`/`size_320mp3`; newer ones use
+- * `file.size_new` entries with an explicit bitrate. Read both and keep the
+- * highest tier instead of relying on a fixed provider preference.
++ * `file.size_new` positional byte sizes (or explicit format objects on older
++ * adapters). Read both and keep the highest reported tier.
+  */
+ internal fun qqMusicQualityHint(item: JSONObject): QQMusicQualityHint? {
+     val file = item.optJSONObject("file")
+@@ -34,6 +34,8 @@
+
+     val legacy = listOf(
+         "size_hires" to AudioQualityTier.HiResolution,
++        "size_dolby" to AudioQualityTier.Immersive,
++        "size_dts" to AudioQualityTier.Immersive,
+         "size_flac" to AudioQualityTier.Lossless,
+         "size_320mp3" to AudioQualityTier.High,
+         "size_128mp3" to AudioQualityTier.Standard,
+@@ -56,6 +58,14 @@
+
+     val newValues = mutableListOf<JSONObject>()
+     file.optJSONArray("size_new")?.let { array ->
++        // QQ file metadata uses positional byte counts. A nonzero size is a
++        // format hint, never a bitrate or permission to access the recording.
++        if (array.optLong(0, 0L) > 0L) consider(AudioQualityTier.Master, null)
++        if (listOf(1, 2, 6, 9).any { array.optLong(it, 0L) > 0L }) {
++            consider(AudioQualityTier.Immersive, null)
++        }
++        if (array.optLong(3, 0L) > 0L) consider(AudioQualityTier.High, 320_000)
++        // Index 5 may describe a trial version; unknown indices are not inferred.
+         for (index in 0 until array.length()) array.optJSONObject(index)?.let(newValues::add)
+     }
+     file.optJSONObject("size_new")?.let { objectValue ->
