@@ -1,0 +1,96 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseSearchClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseSearchClient.kt
+@@ -103,7 +103,19 @@
+ 
+         val result = lxWy.search(query, 1, safePage, size)
+         val songs = result.optJSONArray("songs") ?: JSONArray()
+-        val items = buildList {
++        val items = lxSongs(songs)
++        val total = result.optLong("songCount", result.optLong("totalCount", -1L)).takeIf { it >= 0L }
++        val hasMoreByCount = total?.let { safePage.toLong() * size < it } ?: (songs.length() >= size)
++        val hasMore = songs.length() > 0 && result.optBoolean("hasMore", hasMoreByCount)
++        MusicPage(items, safePage, size, total, hasMore)
++    }
++
++    /**
++     * NetEase search embeds one object per quality tier (`hr`, `sq`, `h`, `m`,
++     * `l`). Some accounts/responses omit all of them, so no hint is better
++     * than claiming a tier the item may not actually have.
++     */
++    internal fun lxSongs(songs: JSONArray): List<SearchSong> = buildList {
+             for (index in 0 until songs.length()) {
+                 val song = songs.optJSONObject(index) ?: continue
+                 val id = song.optLong("id", -1L)
+@@ -143,17 +155,7 @@
+                 )
+             }
+         }
+-        val total = result.optLong("songCount", result.optLong("totalCount", -1L)).takeIf { it >= 0L }
+-        val hasMoreByCount = total?.let { safePage.toLong() * size < it } ?: (songs.length() >= size)
+-        val hasMore = songs.length() > 0 && result.optBoolean("hasMore", hasMoreByCount)
+-        MusicPage(items, safePage, size, total, hasMore)
+-    }
+ 
+-    /**
+-     * NetEase search embeds one object per quality tier (`hr`, `sq`, `h`, `m`,
+-     * `l`). Some accounts/responses omit all of them, so no hint is better
+-     * than claiming a tier the item may not actually have.
+-     */
+     private fun neteaseSearchQuality(song: JSONObject): Pair<AudioQualityTier, Int?>? {
+         val tiers = listOf(
+             "hr" to AudioQualityTier.HiResolution,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteaseProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteaseProvider.kt
+@@ -39,7 +39,8 @@
+     private val cookieProvider: () -> String = { "" },
+     private val httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+     private val context: Context? = null,
+-) : MusicProvider, com.lladlam.melox.core.music.provider.PlaylistTransferCapability, SearchCapability, LyricsCapability, PlaybackCapability, com.lladlam.melox.core.music.provider.DownloadCapability, LocalAggregationCapability, FavoriteTracksCapability, FavoriteMembershipReadCapability {
++) : MusicProvider, com.lladlam.melox.core.music.provider.AlbumCapability,
++    com.lladlam.melox.core.music.provider.ArtistCapability, com.lladlam.melox.core.music.provider.PlaylistTransferCapability, SearchCapability, LyricsCapability, PlaybackCapability, com.lladlam.melox.core.music.provider.DownloadCapability, LocalAggregationCapability, FavoriteTracksCapability, FavoriteMembershipReadCapability {
+     override fun transferSignedIn() = NeteaseSessionStore.containsMusicU(cookieProvider())
+     override fun bindTransfer(): com.lladlam.melox.core.music.provider.PlaylistTransfer =
+         NeteasePlaylistTransfer(cookieProvider, httpClient, context)
+@@ -86,7 +87,13 @@
+             run {
+                 val lxPage = searchClient.searchSongPage(query, page, pageSize)
+                 val songs = searchClient.ensureArtwork(lxPage.items, authenticated = false)
+-                MusicPage(songs.map { song ->
++                MusicPage(lxTracks(songs), lxPage.page, lxPage.pageSize, lxPage.total, lxPage.hasMore)
++            }
++        }
++    }
++
++    private fun lxTracks(songs: List<com.lladlam.melox.core.model.SearchSong>) =
++        songs.map { song ->
+                     MusicTrack(
+                         id = MusicResourceId(MusicSource.Netease, song.id.toString()),
+                         title = song.name,
+@@ -100,10 +107,24 @@
+                         bestQuality = song.bestQuality,
+                         bestBitrate = song.bestBitrate,
+                     )
+-                }, lxPage.page, lxPage.pageSize, lxPage.total, lxPage.hasMore)
+-            }
++                }
++
++    override suspend fun albumDetail(album: com.lladlam.melox.core.music.model.MusicAlbumSummary, page: Int, pageSize: Int) =
++        withContext(Dispatchers.IO) {
++            require(album.id.sourceId.builtIn == source && page > 0 && pageSize in 1..200)
++            val rows = searchClient.lxSongs(searchClient.lxWy.album(album.id.value.toLong()))
++            val offset = ((page - 1L) * pageSize).coerceAtMost(rows.size.toLong()).toInt()
++            com.lladlam.melox.core.music.model.MusicAlbumDetail(album,
++                lxTracks(rows.drop(offset).take(pageSize)), rows.size.toLong(), page.toLong() * pageSize < rows.size)
++        }
++
++    override suspend fun artistDetail(artist: com.lladlam.melox.core.music.model.MusicArtistSummary, page: Int, pageSize: Int) =
++        withContext(Dispatchers.IO) {
++            require(artist.id.sourceId.builtIn == source)
++            val rows = searchClient.lxWy.artist(artist.id.value.toLong(), page, pageSize)
++            com.lladlam.melox.core.music.model.MusicArtistDetail(artist, lxTracks(searchClient.lxSongs(rows)),
++                hasMore = rows.length() >= pageSize)
+         }
+-    }
+ 
+     override suspend fun lyrics(track: MusicTrack): LyricsDocument =
+         NeteaseSearchClient(httpClient).lyrics(track.requireNeteaseId())
