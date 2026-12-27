@@ -1,0 +1,47 @@
+package com.lladlam.melox.core.music.provider
+
+import com.lladlam.melox.core.music.model.*
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class ImportedPlaylistsTest {
+    private fun id(mid: String) = MusicResourceId(MusicSource.QQMusic, mid)
+    private val row = MusicPlaylistSummary(id("42"), "List", description = "Example",
+        privateLibraryScope = "private-scope", playlistWriteScope = "write-grant")
+    private val track = MusicTrack(id("a"), "Track", listOf(MusicArtistRef(name = "A")))
+
+    @Test fun sameListRefreshesInPlaceAndNeverStoresGrants() {
+        val key = ImportedPlaylists.key("alice", row.id)
+        assertEquals(key, ImportedPlaylists.key("alice", row.id))
+        assertNotEquals(key, ImportedPlaylists.key("bob", row.id))
+        assertNotEquals(key, ImportedPlaylists.key("alice", MusicResourceId(MusicSource.Kuwo, "42")))
+        val meta = ImportedPlaylists.header(row, 1)
+        assertFalse(meta.toString().contains("private-scope"))
+        assertFalse(meta.toString().contains("write-grant"))
+        val stored = ImportedPlaylists.summary(key, meta)
+        assertTrue(ImportedPlaylists.owns(stored))
+        assertEquals(row.description, stored.description)
+        assertEquals(false, stored.isEditable)
+    }
+
+    @Test fun retainsOrderAndRepeatedTracks() = runBlocking {
+        val result = readImportPages(row, { true }) { page ->
+            MusicPlaylistDetail(row, if (page == 1) listOf(track, track) else listOf(track.copy(id = id("b"))), 3L)
+        }
+        assertEquals(listOf("a", "a", "b"), result.map { it.id.value })
+    }
+
+    @Test fun rejectsLoopsTruncationAndSessionChanges() {
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { readImportPages(row, { true }) { MusicPlaylistDetail(row, listOf(track), 5L) } }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { readImportPages(row, { true }) { MusicPlaylistDetail(row, listOf(track), 5L, false) } }
+        }
+        var active = true
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { readImportPages(row, { active }) { active = false; MusicPlaylistDetail(row, listOf(track), 1L) } }
+        }
+    }
+}
