@@ -1,0 +1,12 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
+@@ -144,8 +144,7 @@
+         playlistLimit: Int,
+         newSongLimit: Int,
+         rankingLimit: Int,
+-    ): MusicHomeFeed = guestCatalog.home(playlistLimit, newSongLimit, rankingLimit)
+-        ?: discovery.homeFeed(playlistLimit, newSongLimit, rankingLimit)
++    ): MusicHomeFeed = lxCatalog.home(playlistLimit, newSongLimit, rankingLimit)
+ 
+     private fun accountAt(expected: KugouSession): String? = expected.userId.toString()
+         .takeIf { expected.isLoggedIn && sessionProvider() == expected }

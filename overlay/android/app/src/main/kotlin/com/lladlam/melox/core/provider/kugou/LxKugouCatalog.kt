@@ -2,6 +2,7 @@ package com.lladlam.melox.core.provider.kugou
 
 import com.lladlam.melox.core.music.model.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runInterruptible
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -16,14 +17,40 @@ import java.util.concurrent.TimeUnit
 internal class LxKugouCatalog(client: OkHttpClient, private val parse: (JSONObject) -> MusicTrack?) {
     private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false).callTimeout(12, TimeUnit.SECONDS).build()
 
-    private suspend fun read(url: HttpUrl): JSONObject = runInterruptible(Dispatchers.IO) {
+    private suspend fun read(url: HttpUrl, nested: Boolean = true): JSONObject = runInterruptible(Dispatchers.IO) {
         http.newCall(Request.Builder().url(url).build()).execute().use { response ->
             if (!response.isSuccessful) throw IOException("LX kg HTTP " + response.code)
             val body = JSONObject(response.body.string())
             if (body.optInt("errcode", 0) != 0 || body.optInt("status", 1) != 1)
                 throw IOException("LX kg 目录请求失败")
-            body.getJSONObject("data")
+            if (nested) body.getJSONObject("data") else body
         }
+    }
+
+    suspend fun home(lists: Int, songs: Int, ranks: Int) = kotlinx.coroutines.coroutineScope {
+        suspend fun <T> section(limit: Int, load: suspend (Int) -> List<T>): Result<List<T>>? {
+            if (limit <= 0) return null
+            return try {
+                Result.success(load(limit.coerceAtMost(200)).take(limit))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            }
+        }
+        val recommended = async { section(lists) {
+            val url = "https://www2.kugou.kugou.com/yueku/v9/special/getSpecial?is_ajax=1&cdn=cdn&t=5&c=&p=1"
+            kgSpecials(read(url.toHttpUrl(), nested = false).getJSONArray("special_db"))
+        } }
+        val latest = async { section(songs) {
+            // LX kg 华语新歌榜
+            tracks("rank", MusicResourceId(MusicSource.Kugou, "31308"), 1, it).items
+        } }
+        val top = async { section(ranks) { charts(1, it).items } }
+        val sections = listOfNotNull(recommended.await(), latest.await(), top.await())
+        if (sections.isNotEmpty() && sections.all { it.isFailure }) throw sections.first().exceptionOrNull()!!
+        MusicHomeFeed(recommended.await()?.getOrNull().orEmpty(), latest.await()?.getOrNull().orEmpty(),
+            top.await()?.getOrNull().orEmpty())
     }
 
     suspend fun searchPlaylists(query: String, page: Int, size: Int): MusicPage<MusicPlaylistSummary> {

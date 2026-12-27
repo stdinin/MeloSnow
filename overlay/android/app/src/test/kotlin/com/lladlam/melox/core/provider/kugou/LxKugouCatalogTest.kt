@@ -4,6 +4,7 @@ import com.lladlam.melox.core.music.model.*
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 class LxKugouCatalogTest {
     private val id = MusicResourceId(MusicSource.Kugou, "23")
@@ -44,5 +45,20 @@ class LxKugouCatalogTest {
         val items = kgSpecialRows("""<script>global.data = [{"hash":"A"},{"hash":"A"}]; other();</script>""")
         assertEquals(2, items.length())
         assertThrows(java.io.IOException::class.java) { kgSpecialRows("global.data = fetch();") }
+    }
+    @Test fun homeRetainsPublicListsWhenRankingsFail() = kotlinx.coroutines.runBlocking {
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertNull(request.header("Cookie"))
+            if (request.url.encodedPath.endsWith("/rank/list")) throw java.io.IOException("offline")
+            assertEquals("/yueku/v9/special/getSpecial", request.url.encodedPath)
+            okhttp3.Response.Builder().request(request).code(200).message("OK")
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .body("""{"status":1,"special_db":[{"specialid":23,"specialname":"A"}]}""".toResponseBody()).build()
+        }.build()
+        val result = LxKugouCatalog(http) { null }.home(1, 0, 10)
+        assertEquals(23L, kgPublicId(result.recommendedPlaylists.single()))
+        assertTrue(result.rankings.isEmpty())
+        assertTrue(result.newSongs.isEmpty())
     }
 }
