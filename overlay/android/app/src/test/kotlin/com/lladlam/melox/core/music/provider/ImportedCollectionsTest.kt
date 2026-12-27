@@ -35,4 +35,12 @@ class ImportedCollectionsTest {
             } }
         }
     }
+
+    @Test fun artistPagesKeepSourceAndStopAtEnd() = runBlocking {
+        val next = row.copy(id = MusicResourceId(source, "79"))
+        val cards = store.collect(source, {}) { page ->
+            MusicPage(listOf(if (page == 1) row else next), page, 1, 2L)
+        }
+        assertEquals(listOf(row, next), cards)
+    }
 }

@@ -1,0 +1,124 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteasePlaylistTransfer.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteasePlaylistTransfer.kt
+@@ -31,6 +31,12 @@
+         cookie()
+         return MusicPage(rows, page, size)
+     }
++    internal suspend fun followedArtists(page: Int, size: Int): MusicPage<MusicArtistSummary> {
++        cookie()
++        val rows = collections.followedArtists(size, (page - 1) * size)
++        cookie()
++        return MusicPage(rows, page, size)
++    }
+     private val search = NeteaseSearchClient(http, ::cookie)
+ 
+     private fun key(id: MusicResourceId): Long {
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/PlaylistMigration.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/PlaylistMigration.kt
+@@ -68,6 +68,17 @@
+                 }
+             }
+         }
++        if (transfer != null || library?.offersFollowedArtists == true) {
++            imports["关注歌手"] = {
++                saveCards("artists") { page ->
++                    val data = transfer?.followedArtists(page, 50) ?: requireNotNull(library).followedArtists(page, 50)
++                    val cards = data.items.map { artist ->
++                        SavedCard(artist.id, artist.name, artist.artworkUrl, artist.description)
++                    }
++                    com.lladlam.melox.core.music.model.MusicPage(cards, data.page, data.pageSize, data.total, data.hasMore)
++                }
++            }
++        }
+         Picker(rows, collections = imports, saveLocal = { selected ->
+             withContext(Dispatchers.IO) {
+                 check(current() && rows.any { it === selected })
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
+@@ -362,7 +362,8 @@
+  */
+ private fun MeloXLibraryPage.isEnabled(source: MusicSource, provider: MusicProvider?): Boolean = when {
+     source == MusicSource.Bilibili -> this == MeloXLibraryPage.Playlists || this == MeloXLibraryPage.Downloads
+-    source == MusicSource.Local -> this == MeloXLibraryPage.Songs || this == MeloXLibraryPage.Playlists || this == MeloXLibraryPage.Albums
++    source == MusicSource.Local -> this == MeloXLibraryPage.Songs || this == MeloXLibraryPage.Playlists ||
++        this == MeloXLibraryPage.Albums || this == MeloXLibraryPage.Artists
+     source != MusicSource.Netease -> when (this) {
+         MeloXLibraryPage.Playlists -> true
+         MeloXLibraryPage.Albums -> (provider as? LibraryCollectionCapability)?.offersSavedAlbums == true
+@@ -683,6 +684,16 @@
+         }
+     }
+     val visibleAlbums = if (source == MusicSource.Local) importedAlbums else savedAlbums
++    val importedArtists by androidx.compose.runtime.produceState<List<MusicArtistSummary>>(
++        emptyList(), source, ImportedCollections.revision,
++    ) {
++        value = if (source != MusicSource.Local) emptyList() else withContext(Dispatchers.IO) {
++            ImportedCollections.list(appContext, "artists").map { row ->
++                MusicArtistSummary(row.id, row.name, row.image, row.subtitle)
++            }
++        }
++    }
++    val visibleArtists = if (source == MusicSource.Local) importedArtists else followedArtists
+     val importedRows by androidx.compose.runtime.produceState<List<NeteasePlaylistSummary>>(
+         emptyList(), source, ImportedPlaylists.revision,
+     ) {
+@@ -830,7 +841,7 @@
+                             base.copy(playlists = importedRows + base.playlists)
+                         } else snapshot,
+                         providerAlbums = visibleAlbums,
+-                        providerArtists = followedArtists,
++                        providerArtists = visibleArtists,
+                         loading = loading,
+                         errorMessage = errorMessage,
+                         onRefresh = { scope.launch { refreshLibrary() } },
+@@ -939,7 +950,7 @@
+                                     .padding(horizontal = if (window.supportsTwoPane) window.gutter else 0.dp),
+                             ) {
+ 
+-                                if (errorMessage != null && snapshot == null && importedRows.isEmpty() && visibleAlbums.isEmpty()) {
++                                if (errorMessage != null && snapshot == null && importedRows.isEmpty() && visibleAlbums.isEmpty() && visibleArtists.isEmpty()) {
+                                     Box(
+                                         modifier = Modifier.fillMaxSize(),
+                                         contentAlignment = Alignment.Center,
+@@ -1010,8 +1021,8 @@
+                                             )
+                                         }
+                                     }
+-                                    val filteredFollowedArtists = remember(followedArtists, libraryQuery) {
+-                                        followedArtists.filter { artist ->
++                                    val filteredFollowedArtists = remember(visibleArtists, libraryQuery) {
++                                        visibleArtists.filter { artist ->
+                                             librarySearchMatches(
+                                                 libraryQuery,
+                                                 artist.name,
+@@ -1176,7 +1187,7 @@
+                                         MeloXLibraryPage.Artists -> MeloXLibraryCoverListPage(
+                                             rows = filteredFollowedArtists.map { artist ->
+                                                 MeloXLibraryCoverRow(
+-                                                    key = artist.id.value,
++                                                    key = artist.id.sourceId.value + ":" + artist.id.value,
+                                                     title = artist.name,
+                                                     subtitle = artist.description?.takeIf { it.isNotBlank() }
+                                                         ?: artist.id.sourceId.displayName,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyLibraryHost.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyLibraryHost.kt
+@@ -412,7 +412,7 @@
+             }
+             val onlineEntries = buildList {
+                 add(
+-                    SonifyLibraryEntry("在线艺人", icon = MeloXSymbol.Person) {
++                    SonifyLibraryEntry(if (source == MusicSource.Local) "导入的歌手" else "在线艺人", icon = MeloXSymbol.Person) {
+                         push(SonifyLibraryRoute.OnlineArtists)
+                     },
+                 )
+@@ -653,7 +653,9 @@
+                 loadSonifyArtist(
+                     target = route.target,
+                     detailsClient = detailsClient,
+-                    artistCapability = artistCapability,
++                    artistCapability = route.target.providerArtist?.let {
++                        MeloXMusicProviders.create(appContext)[it.id.sourceId] as? ArtistCapability
++                    } ?: artistCapability,
+                 )
+             },
+             setFollowed = if (source == MusicSource.Netease && route.target.neteaseArtistId != null) {
