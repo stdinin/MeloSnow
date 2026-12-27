@@ -94,3 +94,13 @@ LxMiguCatalogTest 增加两项合成响应测试，覆盖封面正常化、缺�
 - 归档 SHA-256 与 GitHub 摘要一致：`addb205877131a3ecfcfc8da3860a8c9cfcbf86c2fffed4d52307ab1bfd9afe0`；ZIP 及内层 APK 完整性检查通过。
 - arm64 debug APK 为 69,166,111 字节，SHA-256 `f2f3250fc7aa86662533b3235b8d64cb96035692a9e42491d324c5b2ff5e5635`。调试签名跨构建覆盖安装未验证。
 - 新增的 Android 设备 JNI 互操作用例未执行；未进行真机 UI、真实在线接口、第三方源脚本或实际播放验证。
+
+### 搜索空白字符与个人收藏分页回归
+
+基线为 e3010a1，固定 MeloX 子模块 1012f743，沿用补丁 70 之后的 overlay。以下问题均先用模拟数据复现，再运行修复后的测试。
+
+- 60226f3：列表标有两首歌、每页仅一首且没有 total 或 hasMore 时，原先第一页后报“歌单尚未完整加载”。现在依据列表数量继续请求，显式末页仍需通过完整度检查。
+- 20fda3e：取消发生在末页读取期间，歌单与收藏仍会再次检查账号。现在读取后先检查协程取消状态。两项推送至 [#89](https://github.com/stdinin/MeloSnow/actions/runs/52144813998)。
+- 362e299：全角空格、不换行空格和混合空白导致跨平台搜索排序偏差。仅统一排序文本，保留原始标题及平台查询。[#90](https://github.com/stdinin/MeloSnow/actions/runs/52144909344) 包含上述三项。
+
+本机通过 bash build.sh prepare 和 git diff --check。独立 JVM 测试使用 Kotlin 2.1.20、JUnit 4.13.2、生成树模型、overlay 代码及临时 Android / Compose 桩，隔离编译 collectionCatalogId。ImportedPlaylistsTest、ImportedCollectionsTest、LxSearchOrderTest 合计 19 项通过。未验证设备界面、Android 文件写入、真实账号、在线音源或播放。全量测试与 APK 需以对应 Actions 产物为准。
