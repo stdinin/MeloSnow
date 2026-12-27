@@ -1,0 +1,175 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -149,8 +149,6 @@
+ import com.lladlam.melox.core.network.NeteaseFavoriteSync
+ import com.lladlam.melox.core.network.MeloXSearchMediaItem
+ import com.lladlam.melox.core.network.NeteaseSearchClient
+-import com.lladlam.melox.core.provider.netease.LegacyNeteaseSearch
+-import com.lladlam.melox.core.provider.netease.neteaseSearchPageWithNativeFallback
+ import com.lladlam.melox.core.network.NeteaseMusicOperationsClient
+ import com.lladlam.melox.core.network.NeteaseUniversalSearchClient
+ import com.lladlam.melox.playback.PlaybackCommands
+@@ -388,7 +386,7 @@
+     }
+     val appContext = context.applicationContext
+     val scope = rememberCoroutineScope()
+-    val songClient by remember(appContext) { lazy { NeteaseSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(appContext) }) } }
++    val songClient by remember(appContext) { lazy { NeteaseSearchClient() } }
+     val universal by remember(appContext) { lazy { NeteaseUniversalSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(appContext) }, context = appContext) } }
+     val library by remember(appContext) { lazy { NeteaseLibraryClient({ NeteaseSessionStore.readCookie(appContext) }, context = appContext.applicationContext) } }
+     val operations by remember(appContext) { lazy { NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(appContext) }, context = appContext.applicationContext) } }
+@@ -521,9 +519,6 @@
+             .onFailure { searchSuggestions = emptyList() }
+     }
+ 
+-    val neteaseSearchBinding = LegacyNeteaseSearch.binding
+-    remember(appContext) { neteaseSearchBinding.initialize(appContext) }
+-    val neteasePluginSearchEnabled by neteaseSearchBinding.enabled.collectAsState()
+     var searchTrigger by rememberSaveable(source.name) { mutableIntStateOf(0) }
+     var skipSearchDebounce by rememberSaveable(source.name) { mutableStateOf(false) }
+     var kind by rememberSaveable(source.name) { mutableStateOf(MeloXSearchKind.Songs) }
+@@ -614,7 +609,7 @@
+         }
+     }
+ 
+-    LaunchedEffect(query, kind, source, unifiedEnabled, unifiedSources, searchTrigger, selectedPlugin, providerSearchPage, pluginGeneration, neteasePluginSearchEnabled, searchActive) {
++    LaunchedEffect(query, kind, source, unifiedEnabled, unifiedSources, searchTrigger, selectedPlugin, providerSearchPage, pluginGeneration, searchActive) {
+         // 🔴 搜索激活态（输入中/历史/候选）绝不自动搜 —— 只在用户提交（×搜索键/点候选/点历史，
+         //   它们置 searchActive=false 且 searchTrigger+=1）后才跑，避免「键入随意内容即自动搜索」。
+         if (searchActive) {
+@@ -624,7 +619,7 @@
+             loading = false
+             return@LaunchedEffect
+         }
+-        val requestKey = listOf(query, kind, source, unifiedEnabled, unifiedSources, searchTrigger, selectedPlugin, providerSearchPage, pluginGeneration, neteasePluginSearchEnabled)
++        val requestKey = listOf(query, kind, source, unifiedEnabled, unifiedSources, searchTrigger, selectedPlugin, providerSearchPage, pluginGeneration)
+         if (loadedSearch == requestKey) {
+             loading = false
+             return@LaunchedEffect
+@@ -718,12 +713,13 @@
+                     providerSongs = emptyList()
+                     unifiedFailures = emptyList()
+                     searchCatch("搜索失败") {
+-                        neteaseSearchPageWithNativeFallback(
+-                            pluginPage = LegacyNeteaseSearch.search(appContext, keyword, 1, 20),
+-                            nativeSearch = { songClient.searchSongPage(keyword, page = 1, limit = 30) },
+-                            nativeArtwork = { songClient.ensureArtwork(it) },
+-                        ).items
+-                    }.onSuccess { songs = it }
++                        val page = songClient.searchSongPage(keyword, page = providerSearchPage, limit = 30)
++                        val rows = songClient.ensureArtwork(page.items.distinctBy { it.id }, authenticated = false)
++                        page.copy(items = rows)
++                    }.onSuccess { page ->
++                        songs = page.items
++                        providerSearchHasMore = page.hasMore
++                    }
+                         .onFailure { error = it.message ?: "搜索失败" }
+                 } else {
+                     songs = emptyList()
+@@ -1207,6 +1203,33 @@
+         }
+         // 内容 header：一级避让状态栏；二级让出整个悬浮固定区的高度（搜索框 + 分类栏），
+         // 这样列表内容从固定区下方开始、滚上去能钻进固定区背后（半透明 ⇒ 透得过去）。
++        val songPager: @Composable () -> Unit = {
++            if (providerSearchPage > 1 || providerSearchHasMore) {
++                Row(
++                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
++                    horizontalArrangement = Arrangement.SpaceBetween,
++                    verticalAlignment = Alignment.CenterVertically,
++                ) {
++                    TextButton(
++                        enabled = !loading && providerSearchPage > 1,
++                        onClick = {
++                            skipSearchDebounce = true
++                            providerSearchPage--
++                            scope.launch { resultListState.scrollToItem(0) }
++                        },
++                    ) { Text(stringResource(R.string.search_previous_page)) }
++                    Text(stringResource(R.string.search_page_number, providerSearchPage), style = MaterialTheme.typography.labelLarge)
++                    TextButton(
++                        enabled = !loading && providerSearchHasMore,
++                        onClick = {
++                            skipSearchDebounce = true
++                            providerSearchPage++
++                            scope.launch { resultListState.scrollToItem(0) }
++                        },
++                    ) { Text(stringResource(R.string.search_next_page)) }
++                }
++            }
++        }
+         val searchHeader: @Composable () -> Unit = {
+             // 🔴 二级态那 48dp「框位」留白**不在这里补**了 —— 一级框在 header body 里
+             //   已经是恒定 48dp 占位，两者同时存在会重复、把内容顶下去 48dp
+@@ -1310,6 +1333,7 @@
+                 error != null -> LazyColumn(state = resultListState, modifier = Modifier.fillMaxSize()) {
+                     item(key = "search_header") { searchHeader() }
+                     item { Box(Modifier.fillMaxWidth().padding(top = 120.dp), contentAlignment = Alignment.Center) { Text(error.orEmpty(), color = MaterialTheme.colorScheme.error) } }
++                    if (kind == MeloXSearchKind.Songs && providerSearchPage > 1) item { songPager() }
+                 }
+                 kind == MeloXSearchKind.Songs && songRoute.showsProviderRows -> Box(
+                     Modifier.fillMaxSize().padding(top = fixedTopHeight),
+@@ -1321,31 +1345,7 @@
+                     header = null,
+                     topInset = 0.dp,
+                     // 分页移到结果列表末尾：原先固定在顶部会把标题/搜索框顶出可视区。
+-                    footer = {
+-                        if (providerSearchPage > 1 || providerSearchHasMore) {
+-                            Row(
+-                                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+-                                horizontalArrangement = Arrangement.SpaceBetween,
+-                                verticalAlignment = Alignment.CenterVertically,
+-                            ) {
+-                                TextButton(
+-                                    enabled = providerSearchPage > 1,
+-                                    onClick = {
+-                                        providerSearchPage--
+-                                        scope.launch { resultListState.scrollToItem(0) }
+-                                    },
+-                                ) { Text(stringResource(R.string.search_previous_page)) }
+-                                Text(stringResource(R.string.search_page_number, providerSearchPage), style = MaterialTheme.typography.labelLarge)
+-                                TextButton(
+-                                    enabled = providerSearchHasMore,
+-                                    onClick = {
+-                                        providerSearchPage++
+-                                        scope.launch { resultListState.scrollToItem(0) }
+-                                    },
+-                                ) { Text(stringResource(R.string.search_next_page)) }
+-                            }
+-                        }
+-                    },
++                    footer = songPager,
+                     values = visibleProviderSongs,
+                     failures = unifiedFailures,
+                     showSource = unifiedEnabled || miguKeyword != null,
+@@ -1367,6 +1367,7 @@
+                 kind == MeloXSearchKind.Songs -> SearchSongResults(
+                     state = resultListState,
+                     header = searchHeader,
++                    footer = songPager,
+                     values = visibleSongs,
+                     onPlay = { song -> PlaybackCommands.playQueue(context, visibleSongs, song.id) },
+                     onMore = { selectedActionSong = it },
+@@ -2204,6 +2205,7 @@
+ private fun SearchSongResults(
+     state: LazyListState = rememberLazyListState(),
+     header: (@Composable () -> Unit)? = null,
++    footer: @Composable () -> Unit,
+     values: List<SearchSong>,
+     onPlay: (SearchSong) -> Unit,
+     onMore: (SearchSong) -> Unit,
+@@ -2213,6 +2215,7 @@
+         LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
+             header?.let { h -> item(key = "search_header") { h() } }
+             item { SearchEmpty(stringResource(R.string.search_no_songs)) }
++            item(key = "search_pager") { footer() }
+         }
+         return
+     }
+@@ -2234,6 +2237,7 @@
+             )
+             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f))
+         }
++        item(key = "search_pager") { footer() }
+     }
+ }
+ 
