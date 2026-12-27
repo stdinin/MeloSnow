@@ -32,6 +32,10 @@ internal object MeloSnowLxPolicy {
         return result
     }
 
+    // An LX URL can point to a different origin. Media3 constructs byte ranges from DataSpec.
+    fun mediaHeaders(lx: Boolean, original: Map<String, String>, resolved: Map<String, String>) =
+        if (lx) headers(resolved) else original + resolved
+
     fun url(raw: Any?): String? {
         val value = (raw as? String)?.trim() ?: return null
         if (value.any { it.code < 32 } || !value.startsWith("http://") && !value.startsWith("https://")) return null

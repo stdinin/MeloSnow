@@ -1,0 +1,26 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
+@@ -140,7 +140,9 @@
+         val resolved = resolveProviderRequest(uri, purpose)
+         return dataSpec.buildUpon()
+             .setUri(resolved.uri)
+-            .setHttpRequestHeaders(dataSpec.httpRequestHeaders + resolved.headers)
++            .setHttpRequestHeaders(MeloSnowLxPolicy.mediaHeaders(
++                resolved.lxMediaKey != null, dataSpec.httpRequestHeaders, resolved.headers,
++            ))
+             // Provider CDN URLs are short-lived. Do not reuse bytes cached for an earlier resolution.
+             // Some providers negotiate variants via headers on the same URL.
+             .setKey(resolved.lxMediaKey ?: if (purpose == MediaReadPurpose.Analysis) "analysis:standard:${resolved.uri}" else resolved.uri.toString())
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
+@@ -266,7 +266,9 @@
+ 
+         return dataSpec.buildUpon()
+             .setUri(resolved.uri)
+-            .setHttpRequestHeaders(dataSpec.httpRequestHeaders + resolved.headers)
++            .setHttpRequestHeaders(MeloSnowLxPolicy.mediaHeaders(
++                resolved.cacheIdentity.startsWith("lx:"), dataSpec.httpRequestHeaders, resolved.headers,
++            ))
+             .setKey(cacheKey)
+             .setCustomData(resolved.nativeMediaCurrent?.let(::NativeMediaRequest))
+             .build()

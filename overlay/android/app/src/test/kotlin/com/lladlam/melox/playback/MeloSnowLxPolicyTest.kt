@@ -33,6 +33,14 @@ class MeloSnowLxPolicyTest {
         assertEquals(mapOf("referer" to "https://example.org/"), result)
     }
 
+    @Test fun lxReopenDoesNotCarryOriginalAccountOrOriginHeaders() {
+        val inherited = mapOf("Cookie" to "account", "authorization" to "token", "Origin" to "https://old.example")
+        val script = mapOf("User-Agent" to "player", "Cookie" to "bad", "Range" to "bytes=0-")
+        assertEquals(mapOf("user-agent" to "player"), policy.mediaHeaders(true, inherited, script))
+        assertTrue(policy.mediaHeaders(true, inherited, emptyMap()).isEmpty())
+        assertEquals(inherited + script, policy.mediaHeaders(false, inherited, script))
+    }
+
     @Test fun mediaKeySeparatesScriptsQualityHeadersAndPolicy() {
         val row = LxUserPlaybackResult("one", "https://example.org/media", sourceQuality = "128k")
         val scope = policy.cacheScope(true, false, "one|two")
