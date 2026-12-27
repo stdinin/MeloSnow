@@ -52,4 +52,24 @@ class ImportedPlaylistsTest {
             runBlocking { readImportPages(row, { active }) { active = false; MusicPlaylistDetail(row, listOf(track), 1L) } }
         }
     }
+    @Test fun sameLengthEditsAndReorderingTriggerRefresh() {
+        val second = track.copy(id = id("b"))
+        val encoded = ImportedPlaylists.header(row, 2).toString() + "\n" +
+            ImportedPlaylists.encodeTrack(track) + "\n" + ImportedPlaylists.encodeTrack(second) + "\n"
+        fun compare(vararg items: MusicTrack) = ImportedPlaylists.unchanged(encoded.reader().buffered(), row, items.toList())
+        assertTrue(compare(track, second))
+        assertFalse(compare(second, track))
+        assertFalse(compare(track, second.copy(title = "edited")))
+        assertFalse(compare(track, track))
+        assertFalse(compare(track))
+        assertFalse(ImportedPlaylists.encodeTrack(track.copy(persistenceExtras =
+            """{"source":"${track.id.sourceId.value}","id":"a","opaque":"secret"}""")).contains("secret"))
+    }
+
+    @Test fun missingPageTotalsDoNotExcusePartialImports() {
+        val known = row.copy(trackCount = 2)
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { readImportPages(known, { true }) { MusicPlaylistDetail(known, listOf(track), null, false) } }
+        }
+    }
 }

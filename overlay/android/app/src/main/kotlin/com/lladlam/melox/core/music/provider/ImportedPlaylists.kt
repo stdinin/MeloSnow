@@ -75,17 +75,34 @@ internal object ImportedPlaylists {
         }
     }
 
+    // Compare in order, one row at a time. A count alone cannot detect reordering or edits.
+    internal fun unchanged(reader: java.io.BufferedReader, row: MusicPlaylistSummary, tracks: List<MusicTrack>): Boolean {
+        if (reader.readLine() != header(row, tracks.size).toString()) return false
+        for (track in tracks) {
+            if (reader.readLine() != encodeTrack(track)) return false
+        }
+        return reader.readLine() == null
+    }
+
+    internal fun encodeTrack(track: MusicTrack): String =
+        MeloXTrackJson.encode(track.copy(persistenceExtras = null)).toString()
+
     @Synchronized
     fun save(app: Context, account: String, row: MusicPlaylistSummary, tracks: List<MusicTrack>, checkCurrent: () -> Unit) {
         checkCurrent()
         val dest = file(app, key(account, row.id))
+        val same = try {
+            dest.openRead().bufferedReader().use { unchanged(it, row, tracks) }
+        } catch (_: java.io.FileNotFoundException) { false }
+        checkCurrent()
+        if (same) return
         val output = dest.startWrite()
         try {
             val writer = output.bufferedWriter()
             writer.appendLine(header(row, tracks.size).toString())
             for (track in tracks) {
                 check(track.id.sourceId == row.id.sourceId && track.title.isNotBlank())
-                writer.appendLine(MeloXTrackJson.encode(track).toString())
+                writer.appendLine(encodeTrack(track))
             }
             writer.flush()
             checkCurrent()
@@ -119,6 +136,7 @@ internal suspend fun readImportPages(row: MusicPlaylistSummary, current: () -> B
         if (!more) break
         check(ids.isNotEmpty()) { "歌单分页中断，请重试" }
     }
-    check(total == null || total == tracks.size.toLong()) { "歌单尚未完整加载" }
+    val expected = total ?: row.trackCount?.takeIf { it >= 0 }?.toLong()
+    check(expected == null || expected == tracks.size.toLong()) { "歌单尚未完整加载" }
     return tracks
 }
