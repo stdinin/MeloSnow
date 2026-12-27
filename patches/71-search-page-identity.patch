@@ -1,0 +1,10 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/UnifiedMusicService.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/UnifiedMusicService.kt
+@@ -93,6 +93,7 @@
+                             pageSize = pageSize,
+                         )
+                         check(registry.generation == generation && registry[source] === provider) { "音源状态已变化" }
++                        require(result.page == page) { "音源返回的搜索页码不一致，请重试" }
+                         require(result.items.all { it.id.sourceId == source }) { "search source identity mismatch" }
+                         Result.success(result)
+                     } catch (cancelled: CancellationException) { throw cancelled }
