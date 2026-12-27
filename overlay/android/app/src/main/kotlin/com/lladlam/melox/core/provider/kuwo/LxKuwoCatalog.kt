@@ -31,6 +31,12 @@ internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObjec
             .addQueryParameter("all", query.trim()).addQueryParameter("ft", kind).build())
     }
 
+    suspend fun home(limit: Int): MusicHomeFeed {
+        if (limit <= 0) return MusicHomeFeed()
+        val size = limit.coerceAtMost(200)
+        return MusicHomeFeed(recommendedPlaylists = playlists(1, size).items.take(size))
+    }
+
     suspend fun playlists(page: Int, size: Int): MusicPage<MusicPlaylistSummary> {
         require(page > 0 && size in 1..200)
         val url = "https://wapi.kuwo.cn/api/pc/classify/playlist/getRcmPlayList".toHttpUrl().newBuilder()

@@ -4,6 +4,7 @@ import com.lladlam.melox.core.music.model.*
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 class LxKuwoCatalogTest {
     @Test fun albumPageUsesZeroBasedOffsetAndKeepsSource() {
@@ -45,5 +46,23 @@ class LxKuwoCatalogTest {
         }
         assertEquals("42", resolved)
         assertEquals("9", kwPlaylistId(items.last().id.value) { error("direct ID") })
+    }
+    @Test fun recommendationsUseGuestIdentityAndSkipZeroLimit() = kotlinx.coroutines.runBlocking {
+        var calls = 0
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            calls++
+            val request = chain.request()
+            assertEquals("0", request.url.queryParameter("loginUid"))
+            assertEquals("0", request.url.queryParameter("loginSid"))
+            assertEquals("1", request.url.queryParameter("rn"))
+            assertNull(request.header("Cookie"))
+            okhttp3.Response.Builder().request(request).code(200).message("OK")
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .body("""{"data":{"total":2,"data":[{"id":42,"name":"A"},{"id":43,"name":"B"}]}}""".toResponseBody()).build()
+        }.build()
+        val catalog = LxKuwoCatalog(http) { null }
+        assertTrue(catalog.home(0).recommendedPlaylists.isEmpty())
+        assertEquals("lx-kw-playlist:42", catalog.home(1).recommendedPlaylists.single().id.value)
+        assertEquals(1, calls)
     }
 }
