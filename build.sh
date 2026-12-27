@@ -25,6 +25,12 @@ mv "$temp" "$dst"
 echo "Prepared $dst/android"
 [[ $mode != prepare ]] || exit 0
 cd "$dst/android"
-tasks=(:app:testDebugUnitTest)
-if [[ $mode != test ]]; then tasks+=(:app:assembleDebug); fi
-bash ./gradlew "${tasks[@]}" --no-daemon --max-workers=2 --stacktrace
+flags=(--no-daemon --max-workers=2 --stacktrace)
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    flags+=("-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8")
+fi
+# Isolate Kotlin compilation and the test workers from dex merging.
+bash ./gradlew :app:testDebugUnitTest "${flags[@]}"
+if [[ $mode != test ]]; then
+    bash ./gradlew :app:assembleDebug "${flags[@]}"
+fi
