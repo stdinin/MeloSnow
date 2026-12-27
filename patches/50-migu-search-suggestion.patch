@@ -1,0 +1,30 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -1234,6 +1234,8 @@
+                     header = searchHeader,
+                     history = searchHistory,
+                     suggestions = searchSuggestions,
++                    miguSuggestion = if (selectedPlugin == null && kind == MeloXSearchKind.Songs)
++                        LxMiguCatalog.suggestion(query) else null,
+                     onHistoryClick = { word ->
+                         query = word
+                         queryField = TextFieldValue(word)
+@@ -2742,6 +2744,7 @@
+     header: @Composable () -> Unit = {},
+     history: List<String>,
+     suggestions: List<String>,
++    miguSuggestion: String?,
+     onHistoryClick: (String) -> Unit,
+     onHistoryRemove: (String) -> Unit,
+     onHistoryClear: () -> Unit,
+@@ -2793,6 +2796,10 @@
+                 }
+             }
+         } else {
++            if (miguSuggestion != null) item(key = "migu_search") {
++                SearchSuggestionRow(text = "在咪咕音乐中搜索「${query.trim()}」", isHistory = false,
++                    onClick = { onSuggestionClick(miguSuggestion) })
++            }
+             items(suggestions, key = { "suggest:$it" }) { word ->
+                 SearchSuggestionRow(text = word, isHistory = false, onClick = { onSuggestionClick(word) })
+             }

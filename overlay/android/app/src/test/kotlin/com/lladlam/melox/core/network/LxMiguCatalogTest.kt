@@ -6,6 +6,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LxMiguCatalogTest {
+    @Test fun suggestionOnlyAddsOnePrefixToPlainQueries() {
+        assertEquals("demo", LxMiguCatalog.keyword(requireNotNull(LxMiguCatalog.suggestion(" demo "))))
+        assertNull(LxMiguCatalog.suggestion("MG:demo"))
+        assertNull(LxMiguCatalog.suggestion("咪咕：demo"))
+        assertNull(LxMiguCatalog.suggestion("https://example.org/song"))
+        assertNull(LxMiguCatalog.suggestion("  "))
+    }
+
     @Test fun groupedRowsPreserveBothIdentifiers() {
         val result = LxMiguCatalog.parse(JSONObject("""{"code":"000000","songResultData":{"totalCount":3,"resultList":[[
             {"songId":"23","copyrightId":"C1","name":"A","duration":93,"singerList":[{"name":"B"}]},

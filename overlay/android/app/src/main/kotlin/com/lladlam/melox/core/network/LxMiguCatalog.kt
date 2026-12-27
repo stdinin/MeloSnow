@@ -28,6 +28,12 @@ internal object LxMiguCatalog {
         return text.drop(prefix.length).trim()
     }
 
+    fun suggestion(raw: String): String? {
+        val text = raw.trim()
+        if (text.isBlank() || keyword(text) != null || text.contains("://")) return null
+        return "咪咕：$text"
+    }
+
     fun ids(id: MusicResourceId): Pair<String, String>? {
         if (id.sourceId != source) return null
         val keys = id.value.split('.')
