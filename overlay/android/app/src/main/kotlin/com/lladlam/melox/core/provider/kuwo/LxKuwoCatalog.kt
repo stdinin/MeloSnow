@@ -63,6 +63,14 @@ internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObjec
             (total?.let { page.toLong() * size < it } ?: (tracks.size >= size)), preservesRepeatedTracks = true)
     }
 
+    suspend fun artist(row: MusicArtistSummary, page: Int, size: Int): MusicArtistDetail {
+        require(row.id.sourceId.builtIn == MusicSource.Kuwo)
+        val body = read(kwWindow("https://search.kuwo.cn/r.s?stype=artist2music&sortby=0&encoding=utf8&rformat=json", page, size)
+            .addQueryParameter("artistid", kwId(row.id.value)).build())
+        val result = kwSongPage(body, page, size, parse)
+        return MusicArtistDetail(row, result.items, result.total, result.hasMore)
+    }
+
     suspend fun album(row: MusicAlbumSummary, page: Int, size: Int): MusicAlbumDetail {
         require(row.id.sourceId.builtIn == MusicSource.Kuwo)
         val body = read(kwWindow("https://search.kuwo.cn/r.s", page, size)
@@ -86,6 +94,15 @@ internal fun kwWindow(endpoint: String, page: Int, size: Int): HttpUrl.Builder {
         .addQueryParameter("rn", size.toString())
 }
 
+internal fun kwSongPage(body: JSONObject, page: Int, size: Int, parse: (JSONObject) -> MusicTrack?): MusicPage<MusicTrack> {
+    val count = body.getJSONArray("musiclist").length()
+    val tracks = kwTracks(body).mapNotNull(parse)
+    if (count > 0 && tracks.isEmpty()) throw IOException("酷我曲目数据缺少标识")
+    val total = listOf("total", "songnum", "num").firstNotNullOfOrNull { body.optLong(it, -1L).takeIf { n -> n >= 0 } }
+    return MusicPage(tracks, page, size, total, count > 0 &&
+        (total?.let { page.toLong() * size < it } ?: (count >= size)))
+}
+
 internal fun kwTracks(body: JSONObject, album: MusicAlbumSummary? = null): List<JSONObject> = buildList {
     val rows = body.getJSONArray("musiclist")
     for (i in 0 until rows.length()) {
@@ -93,6 +110,7 @@ internal fun kwTracks(body: JSONObject, album: MusicAlbumSummary? = null): List<
         val id = row.optString("id").removePrefix("MUSIC_").toLongOrNull()?.takeIf { it > 0L } ?: continue
         add(JSONObject().put("MUSICRID", "MUSIC_$id").put("SONGNAME", row.optString("name"))
             .put("isrc", com.lladlam.melox.core.music.model.lxRecordingCode(row))
+            .put("ARTISTID", row.optString("artistid"))
             .put("ARTIST", row.optString("artist")).put("DURATION", row.optString("duration"))
             .put("ALBUM", album?.title ?: row.optString("album"))
             .put("ALBUMID", album?.id?.value ?: row.optString("albumid"))
@@ -157,6 +175,6 @@ internal fun kwAlbumRow(row: JSONObject): MusicAlbumSummary? {
 
 internal fun kwArtistRow(row: JSONObject): MusicArtistSummary? {
     val id = row.optLong("artistid", row.optLong("ARTISTID", row.optLong("id"))).takeIf { it > 0 } ?: return null
-    val name = row.optString("name").ifBlank { row.optString("ARTIST") }.takeIf { it.isNotBlank() } ?: return null
+    val name = row.optString("name").ifBlank { row.optString("ARTIST").ifBlank { row.optString("NAME") } }.takeIf { it.isNotBlank() } ?: return null
     return MusicArtistSummary(MusicResourceId(MusicSource.Kuwo, id.toString()), name)
 }

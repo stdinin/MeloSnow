@@ -1,0 +1,40 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
+@@ -42,6 +42,7 @@
+     httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+ ) : MusicProvider,
+     SearchCapability,
++    com.lladlam.melox.core.music.provider.ArtistCapability,
+     com.lladlam.melox.core.music.provider.HomeFeedCapability,
+     com.lladlam.melox.core.music.provider.CatalogSearchCapability,
+     PlaybackCapability,
+@@ -59,11 +60,15 @@
+         MusicCapability.Library,
+         MusicCapability.Playlists,
+         MusicCapability.Albums,
++        MusicCapability.Artists,
+     )
+ 
+     private val appContext = context.applicationContext
+     private val api = KuwoApiClient(httpClient, appContext, MediaStreamDurationProbe(context, httpClient).let { probe -> { url, headers -> probe.durationMs(url, headers) } })
+     private val lxCatalog = LxKuwoCatalog(httpClient, api::parseSearchTrack)
++    override suspend fun artistDetail(artist: com.lladlam.melox.core.music.model.MusicArtistSummary, page: Int, pageSize: Int) =
++        lxCatalog.artist(artist, page, pageSize)
++
+     override suspend fun albumDetail(album: com.lladlam.melox.core.music.model.MusicAlbumSummary, page: Int, pageSize: Int) =
+         lxCatalog.album(album, page, pageSize)
+ 
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoApiClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoApiClient.kt
+@@ -170,7 +170,10 @@
+         return MusicTrack(
+             id = MusicResourceId(MusicSource.Kuwo, mid.toString()),
+             title = title,
+-            artists = artistNames.map { MusicArtistRef(name = it) },
++            artists = artistNames.map { name ->
++                val artistId = item.optLong("ARTISTID").takeIf { it > 0 && artistNames.size == 1 && rawArtist.isNotBlank() }
++                MusicArtistRef(id = artistId?.let { MusicResourceId(MusicSource.Kuwo, it.toString()) }, name = name)
++            },
+             album = albumName?.let {
+                 MusicAlbumRef(
+                     id = albumId?.let { value -> MusicResourceId(MusicSource.Kuwo, value) },

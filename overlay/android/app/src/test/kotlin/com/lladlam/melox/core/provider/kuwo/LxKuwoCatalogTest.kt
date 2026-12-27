@@ -77,4 +77,25 @@ class LxKuwoCatalogTest {
         }
         assertFalse(com.lladlam.melox.core.provider.qqmusic.qqGuestClient(http).followSslRedirects)
     }
+    @Test fun artistUsesSourceIdAndZeroBasedPages() = kotlinx.coroutines.runBlocking {
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            assertEquals("artist2music", url.queryParameter("stype"))
+            assertEquals("29", url.queryParameter("artistid"))
+            assertEquals("1", url.queryParameter("pn"))
+            assertEquals("2", url.queryParameter("rn"))
+            okhttp3.Response.Builder().request(chain.request()).code(200).message("OK")
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .body("""{"total":"3","musiclist":[{"id":8,"artistid":29,"name":"B"}]}""".toResponseBody()).build()
+        }.build()
+        val catalog = LxKuwoCatalog(http) {
+            assertEquals("29", it.getString("ARTISTID"))
+            MusicTrack(MusicResourceId(MusicSource.Kuwo, it.getString("MUSICRID")), "B", emptyList())
+        }
+        val artist = requireNotNull(kwArtistRow(JSONObject("""{"ARTISTID":"29","NAME":"Artist"}""")))
+        val detail = catalog.artist(artist, 2, 2)
+        assertEquals("MUSIC_8", detail.tracks.single().id.value)
+        assertEquals(3L, detail.totalTracks)
+        assertEquals(false, detail.hasMore)
+    }
 }
