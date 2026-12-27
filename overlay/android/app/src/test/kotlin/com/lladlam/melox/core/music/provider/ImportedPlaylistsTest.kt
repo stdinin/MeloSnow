@@ -96,4 +96,17 @@ class ImportedPlaylistsTest {
         }
         assertEquals(listOf("1", "2"), songs.map { it.id.value })
     }
+
+    @Test fun cancelledFinalPageDoesNotReachAccountChecks() {
+        var checks = 0
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            runBlocking {
+                readImportPages(row, { checks++; true }) {
+                    coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+                    MusicPlaylistDetail(row, listOf(track), 1L)
+                }
+            }
+        }
+        assertEquals(1, checks)
+    }
 }

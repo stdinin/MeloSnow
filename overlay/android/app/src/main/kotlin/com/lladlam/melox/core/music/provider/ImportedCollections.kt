@@ -39,6 +39,7 @@ internal object ImportedCollections {
             currentCoroutineContext().ensureActive()
             guard()
             val result = read(page)
+            currentCoroutineContext().ensureActive()
             guard()
             check(result.page == page)
             result.total?.let { count ->

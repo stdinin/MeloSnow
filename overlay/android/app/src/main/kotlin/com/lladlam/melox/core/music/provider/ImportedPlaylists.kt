@@ -168,6 +168,7 @@ internal suspend fun readImportPages(row: MusicPlaylistSummary, current: () -> B
         currentCoroutineContext().ensureActive()
         check(current())
         val part = load(page++)
+        currentCoroutineContext().ensureActive()
         check(current() && part.summary.id == row.id)
         part.total?.let { check(total == null || total == it); total = it }
         val ids = part.tracks.map { it.id }

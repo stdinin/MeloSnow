@@ -55,4 +55,17 @@ class ImportedCollectionsTest {
         }
         assertEquals(listOf(row, next), cards)
     }
+
+    @Test fun cancelledFinalPageDoesNotReachAccountChecks() {
+        var checks = 0
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            runBlocking {
+                store.collect(source, { checks++ }) {
+                    coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+                    MusicPage(listOf(row), it, 1, 1L)
+                }
+            }
+        }
+        assertEquals(1, checks)
+    }
 }
