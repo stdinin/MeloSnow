@@ -26,6 +26,8 @@
 | 1cce593 | `patches/78-tablet-track-details.patch` 调整歌单和专辑曲目密度。 |
 | 3719582 | `patches/79-tablet-library-rotation.patch` 复用资料库卡片详情的可移动内容。 |
 | 0191181 | `patches/80-tablet-artist-pane.patch` 让歌手页以右栏尺寸推导版式。 |
+| d0bee4b | `patches/81-tablet-short-player-window.patch` 让封面按可用高度收缩，并验证控制区不会被封面挤出可视区。 |
+| 6075474 | `patches/82-tablet-dock-anchor.patch` 让窄横屏的迷你播放器沿用单栏停靠高度。 |
 
 ## 设备验收与截图
 
@@ -44,4 +46,4 @@
 
 ## 当前验证边界
 
-已运行生成树检查 `bash build.sh prepare`。分栏窗口、拖动边界、播放器封面与控件尺寸都有回归用例。目标设备未连接，截图、系统栏和键盘效果、TalkBack、帧率以及播放旋转连续性等待设备验收。当前主要风险在切换分栏时的手势和过渡，以及大字号下播放器控制区的高度。
+已运行生成树检查 `bash build.sh prepare`。在本地提取纯 Kotlin 几何函数，使用 Compose 的尺寸类型运行了 35 项 JUnit 测试，覆盖窗口尺寸、拖动边界、导航栏位置、播放器封面与控件预算。此结果只针对几何计算。完整 Android 编译与回归以 [main #118](https://github.com/stdinin/MeloSnow/actions/runs/52224237884) 和 [QA #119](https://github.com/stdinin/MeloSnow/actions/runs/52224256455) 为准。目标设备未连接，截图、系统栏和键盘效果、TalkBack、帧率以及播放旋转连续性等待设备验收。当前主要风险在切换分栏时的手势和过渡，以及大字号下播放器控制区的高度。
