@@ -1,0 +1,153 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/MeloXDiscoveryScreens.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/MeloXDiscoveryScreens.kt
+@@ -624,11 +624,12 @@
+         var revealSourceCard by remember { mutableStateOf(false) }
+         // ⚠⚠ **保持 State（不要 `by` 展开成 Float）**：详情页的圆角裁剪在 Draw 阶段读它，
+         //   一旦在这里读值就会把整个首页 host 拖进「每帧重组」，展开首帧必掉。
++        val splitDetail = LocalMeloXListDetail.current
+         val expansionState = animateFloatAsState(
+             // ⚠ 目标是「选中 **且** 详情 hero 的封面已经能画」才置 1。
+             //   否则动画会在详情页还在解封面位图时先跑起来 —— 开头几帧窗口里是占位灰块，
+             //   看起来就不是「从那张卡展开」。等图就位 ⇒ 第一帧画面 = 源卡本身。
+-            targetValue = if (selectedCollection != null && detailArtworkReady) 1f else 0f,
++            targetValue = if (!splitDetail && selectedCollection != null && detailArtworkReady) 1f else 0f,
+             // 2026-12-17「回退，只保留过冲」：展开仍 330ms tween（已验收，别动）；
+             //   两条收回（普通 330 / 无封面降级 450）回到 tween 时长，只把曲线换成
+             //   「尾段过冲」（[MeloXReturnOvershootEasing]，≈1.5% 的 settle 余韵）——
+@@ -689,7 +690,7 @@
+         //   · 判据统一：动画在跑（窗口不在原位，`expandWindowAway`）就隐藏首页封面 ——
+         //     展开窗口飞离 / 降级收回飞行两条路共用；落定（`expandWindowAway=false`）同一帧恢复。
+         val sourceArtworkHiddenKey =
+-            if (expandWindowAway && expandArtworkKey != null) expandArtworkKey else null
++            if (!splitDetail && expandWindowAway && expandArtworkKey != null) expandArtworkKey else null
+ 
+         // 覆盖层内容生命周期：只做「退场跑完再释放 overlayCollection」——
+         // 退场期间详情子树仍在组合，封面才有机会一镜到底 morph 回卡片。
+@@ -733,7 +734,7 @@
+         //   卡片的**源矩形每帧都在变** ⇒ 展开落点一路漂，读成「一边长大一边往左滑」。
+         //   卡片展开期间首页必须**完全不动**，展开才是唯一的一条动效。
+         //   （2026-10-18 那条「列表页也要左移」的修复保留：songList 仍走老路径。）
+-        val homeCollectionOpen = songList != null
++        val homeCollectionOpen = songList != null && !LocalMeloXListDetail.current
+         LaunchedEffect(homeCollectionOpen) {
+             val target = if (homeCollectionOpen) 1f else 0f
+             if (homeRecede.value == target) return@LaunchedEffect // 首帧 / 已到位：不重播
+@@ -1126,7 +1127,7 @@
+         visible = shown,
+         retreatProgress = { progress.value },
+         onBack = onBack,
+-        enterSlide = enterSlide,
++        enterSlide = enterSlide || LocalMeloXListDetail.current,
+         modifier = Modifier.fillMaxSize().zIndex(if (shown) 1f else 0f),
+     ) {
+         content()
+@@ -1318,9 +1319,10 @@
+     var revealSourceCard by remember { mutableStateOf(false) }
+     // ⚠⚠ 保持 State（不要 `by` 展开成 Float）：详情页的圆角裁剪在 Draw 阶段读它，
+     //   在这里读值会把整个首页 host 拖进每帧重组。
++    val splitDetail = LocalMeloXListDetail.current
+     val expansionState = animateFloatAsState(
+         // 选中 **且** hero 封面能画才置 1，否则开头几帧是占位灰块。
+-        targetValue = if (selectedCollection != null && detailArtworkReady) 1f else 0f,
++        targetValue = if (!splitDetail && selectedCollection != null && detailArtworkReady) 1f else 0f,
+         animationSpec = when {
+             selectedCollection != null -> meloXPageCornerSpec()   // 展开：无过冲
+             revealSourceCard -> meloXFallbackReturnSpec()          // 降级收回：450 + 过冲
+@@ -1362,7 +1364,7 @@
+         }
+     }
+     val sourceArtworkHiddenKey =
+-        if (expandWindowAway && expandArtworkKey != null) expandArtworkKey else null
++        if (!splitDetail && expandWindowAway && expandArtworkKey != null) expandArtworkKey else null
+     // 背景页下沉的圆角形状缓存：`MeloSmoothCornerShape` 没实现 `equals`，每帧 new 一个
+     // 会让 RenderNode 每帧重建 outline + 重栅格化裁剪（网易云首页同款，见其 721 行）。
+     val backdropShape = remember { MeloXSlideShapeCache() }
+@@ -2202,8 +2204,9 @@
+         // 同首页：降级路径时立刻放出源卡（交叉淡化要有「渐显」）。
+         // ⚠ 声明必须在下面 `exploreExpansion` 之前：animationSpec 要读它决定收回曲线。
+         var exploreRevealSourceCard by remember { mutableStateOf(false) }
++        val splitDetail = LocalMeloXListDetail.current
+         val exploreExpansion = animateFloatAsState(
+-            targetValue = if (selectedCollection != null && detailArtworkReady) 1f else 0f,
++            targetValue = if (!splitDetail && selectedCollection != null && detailArtworkReady) 1f else 0f,
+             // 🔴 2026-12-17：补成与首页同款三态 —— 原来恒用 `meloXPageCornerSpec()`
+             //   ⇒ 收回方向也是展开曲线（无尾段过冲），与首页/其他音源不一致。
+             animationSpec = when {
+@@ -2379,8 +2382,9 @@
+     var detailArtworkReady by remember { mutableStateOf(false) }
+     var revealSourceCard by remember { mutableStateOf(false) }
+     // ⚠⚠ 保持 State（不 `by` 展开）：详情页的圆角裁剪在 Draw 阶段读它。
++    val splitDetail = LocalMeloXListDetail.current
+     val expansionState = animateFloatAsState(
+-        targetValue = if (selectedCollection != null && detailArtworkReady) 1f else 0f,
++        targetValue = if (!splitDetail && selectedCollection != null && detailArtworkReady) 1f else 0f,
+         animationSpec = when {
+             selectedCollection != null -> meloXPageCornerSpec()
+             revealSourceCard -> meloXFallbackReturnSpec()
+@@ -2421,7 +2425,7 @@
+         }
+     }
+     val sourceArtworkHiddenKey =
+-        if (expandWindowAway && expandArtworkKey != null) expandArtworkKey else null
++        if (!splitDetail && expandWindowAway && expandArtworkKey != null) expandArtworkKey else null
+     val exploreBackdropShape = remember { MeloXSlideShapeCache() }
+ 
+     fun refresh() {
+@@ -3772,7 +3776,8 @@
+     //   首页 / 发现页点卡片进来的详情（歌单 / 每日推荐 / 热歌榜 / 私人雷达…）都是
+     //   **页面内组件**，不进 `detailPaneState.pages` ⇒ 横屏顶部 tab 栏要靠这条计数通道
+     //   才知道「现在停在带返回键的子页」。本函数只在详情打开期间组合，离开即 exit。
+-    DisposableEffect(Unit) {
++    val rightPane = LocalMeloXListDetail.current
++    if (!rightPane) DisposableEffect(Unit) {
+         MeloXNestedPageBus.enter()
+         onDispose { MeloXNestedPageBus.exit() }
+     }
+@@ -3784,11 +3789,11 @@
+                 sharedTransitionScope = sharedTransitionScope,
+                 animatedVisibilityScope = animatedVisibilityScope,
+                 artworkSharedKey = artworkSharedKey,
+-                cardExpandCorner = cardExpandCorner,
++                cardExpandCorner = cardExpandCorner.takeUnless { rightPane },
+                 cardExpandProgress = cardExpandProgress,
+-                cardExpandStartBounds = cardExpandStartBounds,
+-                onExpandArtworkReady = onExpandArtworkReady,
+-                onExpandFallbackChanged = onExpandFallbackChanged,
++                cardExpandStartBounds = cardExpandStartBounds.takeUnless { rightPane },
++                onExpandArtworkReady = onExpandArtworkReady.takeUnless { rightPane },
++                onExpandFallbackChanged = onExpandFallbackChanged.takeUnless { rightPane },
+             )
+             return
+         }
+@@ -3799,11 +3804,11 @@
+                 sharedTransitionScope = sharedTransitionScope,
+                 animatedVisibilityScope = animatedVisibilityScope,
+                 artworkSharedKey = artworkSharedKey,
+-                cardExpandCorner = cardExpandCorner,
++                cardExpandCorner = cardExpandCorner.takeUnless { rightPane },
+                 cardExpandProgress = cardExpandProgress,
+-                cardExpandStartBounds = cardExpandStartBounds,
+-                onExpandArtworkReady = onExpandArtworkReady,
+-                onExpandFallbackChanged = onExpandFallbackChanged,
++                cardExpandStartBounds = cardExpandStartBounds.takeUnless { rightPane },
++                onExpandArtworkReady = onExpandArtworkReady.takeUnless { rightPane },
++                onExpandFallbackChanged = onExpandFallbackChanged.takeUnless { rightPane },
+             )
+             return
+         }
+@@ -3870,11 +3875,11 @@
+             //   ⇒ 表现为「背景缩了、窗口没长」的跳动 + 进入动画丢失。
+             //   参数链在 `MeloXUnifiedSongListDetailScreen` 里早已具备（透传给
+             //   `MeloXPlaylistDetailScreen`），只是这里漏传。
+-            cardExpandCorner = cardExpandCorner,
++            cardExpandCorner = cardExpandCorner.takeUnless { rightPane },
+             cardExpandProgress = cardExpandProgress,
+-            cardExpandStartBounds = cardExpandStartBounds,
+-            onExpandArtworkReady = onExpandArtworkReady,
+-            onExpandFallbackChanged = onExpandFallbackChanged,
++            cardExpandStartBounds = cardExpandStartBounds.takeUnless { rightPane },
++            onExpandArtworkReady = onExpandArtworkReady.takeUnless { rightPane },
++            onExpandFallbackChanged = onExpandFallbackChanged.takeUnless { rightPane },
+         )
+         return
+     }
