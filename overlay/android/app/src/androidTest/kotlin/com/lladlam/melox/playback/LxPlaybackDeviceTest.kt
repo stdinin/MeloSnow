@@ -73,6 +73,16 @@ class LxPlaybackDeviceTest {
             assertEquals(128L, initial.position)
             assertEquals(initial.key, resolver.resolveDataSpec(request).key)
 
+            // An enabled -> disabled -> enabled transition must not restore the
+            // previous link/cache generation even when the same script ID returns.
+            LxUserSourceStore.setEnabled(context, first, false)
+            assertEquals("https://example.invalid/native.wav", resolver.resolveDataSpec(request).uri.toString())
+            LxUserSourceStore.setEnabled(context, first, true)
+            val reenabled = resolver.resolveDataSpec(request)
+            assertEquals(initial.uri, reenabled.uri)
+            assertNotEquals(initial.key, reenabled.key)
+            assertEquals(reenabled.key, resolver.resolveDataSpec(request).key)
+
             val replacement = install("QA new", 2, "() => 'https://example.invalid/qa-v2.wav'")
             LxUserSourceStore.move(context, replacement, -1)
             val newer = resolver.resolveDataSpec(request)
