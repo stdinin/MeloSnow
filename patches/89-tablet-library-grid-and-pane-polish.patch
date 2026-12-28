@@ -1,0 +1,358 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXListDetailLayout.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXListDetailLayout.kt
+@@ -252,7 +252,7 @@
+     BoxWithConstraints(Modifier.fillMaxSize()) {
+         val density = LocalDensity.current
+         val split = constraints.hasBoundedWidth && constraints.hasBoundedHeight &&
+-            tabletUsesListDetail(maxWidth.value.toInt(), maxHeight.value.toInt(), MeloXSettingsRuntime.splitScreenEnabled)
++            MeloSnowTabletGridPolicy.usesListDetail(maxWidth.value, maxHeight.value, MeloXSettingsRuntime.splitScreenEnabled)
+         val size = IntSize(constraints.maxWidth, constraints.maxHeight)
+         val minimum = with(density) { TabletMinimumPaneDp.dp.roundToPx() }
+         val leftWidth = if (split) tabletPaneBoundary(size.width, minimum, fraction?.value ?: .5f) else size.width
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt
+@@ -2098,7 +2098,7 @@
+                     ),
+             ) {
+                 val chromeSplit = constraints.hasBoundedWidth && constraints.hasBoundedHeight &&
+-                    tabletUsesListDetail(maxWidth.value.toInt(), maxHeight.value.toInt(), MeloXSettingsRuntime.splitScreenEnabled)
++                    com.lladlam.melox.ui.layout.MeloSnowTabletGridPolicy.usesListDetail(maxWidth.value, maxHeight.value, MeloXSettingsRuntime.splitScreenEnabled)
+                 // 🔴 2026-12-13：与 `chromeSplit` **同帧同源**的横屏真值（本次 measure 的约束）。
+                 //   给 `MeloXBottomChrome` 判「横屏 + 关分屏」的连体模式用 —— 那里原来自己读
+                 //   `LocalConfiguration`，转屏期间会与约束口径错帧 ⇒ 底栏玻璃消失（见参数 kdoc）。
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
+@@ -79,6 +79,7 @@
+ import androidx.compose.foundation.gestures.waitForUpOrCancellation
+ import androidx.compose.foundation.interaction.MutableInteractionSource
+ import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.aspectRatio
+ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.BoxWithConstraints
+ import androidx.compose.foundation.layout.Column
+@@ -360,17 +361,25 @@
+  * Presentation capability gate only. A page is present when the active source
+  * implements the corresponding capability, not because of a source name.
+  */
+-private fun MeloXLibraryPage.isEnabled(source: MusicSource, provider: MusicProvider?): Boolean = when {
+-    source == MusicSource.Bilibili -> this == MeloXLibraryPage.Playlists || this == MeloXLibraryPage.Downloads
++private fun MeloXLibraryPage.isEnabled(
++    source: MusicSource,
++    provider: MusicProvider?,
++    hasImportedAlbums: Boolean = false,
++    hasImportedArtists: Boolean = false,
++): Boolean = when {
++    source == MusicSource.Bilibili -> this == MeloXLibraryPage.Playlists || this == MeloXLibraryPage.Downloads ||
++        (this == MeloXLibraryPage.Albums && hasImportedAlbums) ||
++        (this == MeloXLibraryPage.Artists && hasImportedArtists)
+     source == MusicSource.Local -> this == MeloXLibraryPage.Songs || this == MeloXLibraryPage.Playlists ||
+         this == MeloXLibraryPage.Albums || this == MeloXLibraryPage.Artists
+     source != MusicSource.Netease -> when (this) {
+         MeloXLibraryPage.Playlists -> true
+-        MeloXLibraryPage.Albums -> (provider as? LibraryCollectionCapability)?.offersSavedAlbums == true
+-        MeloXLibraryPage.Artists -> (provider as? LibraryCollectionCapability)?.offersFollowedArtists == true
++        MeloXLibraryPage.Albums -> hasImportedAlbums || (provider as? LibraryCollectionCapability)?.offersSavedAlbums == true
++        MeloXLibraryPage.Artists -> hasImportedArtists || (provider as? LibraryCollectionCapability)?.offersFollowedArtists == true
+         else -> false
+     }
+-    this == MeloXLibraryPage.Albums || this == MeloXLibraryPage.Artists -> false
++    this == MeloXLibraryPage.Albums -> hasImportedAlbums
++    this == MeloXLibraryPage.Artists -> hasImportedArtists
+     this == MeloXLibraryPage.Podcasts -> MeloXSettingsRuntime.podcastsEnabled && MeloXSettingsRuntime.podcastsLibraryPlacement
+     this == MeloXLibraryPage.History -> MeloXSettingsRuntime.listeningHistoryEnabled
+     this == MeloXLibraryPage.Cloud -> MeloXSettingsRuntime.cloudMusicEnabled && MeloXSettingsRuntime.cloudLibraryPlacement
+@@ -752,14 +761,18 @@
+         }
+     }
+ 
++    val hasVisibleAlbums = visibleAlbums.isNotEmpty()
++    val hasVisibleArtists = visibleArtists.isNotEmpty()
+     LaunchedEffect(
+         source,
++        hasVisibleAlbums,
++        hasVisibleArtists,
+         MeloXSettingsRuntime.podcastsEnabled,
+         MeloXSettingsRuntime.listeningHistoryEnabled,
+         MeloXSettingsRuntime.cloudMusicEnabled,
+         MeloXSettingsRuntime.downloadsEnabled,
+     ) {
+-        if (forcedPageName == null && !selectedPage.isEnabled(source, provider)) {
++        if (forcedPageName == null && !selectedPage.isEnabled(source, provider, hasVisibleAlbums, hasVisibleArtists)) {
+             selectedPage = if (source == MusicSource.Netease || source == MusicSource.Local) MeloXLibraryPage.Songs else MeloXLibraryPage.Playlists
+         }
+     }
+@@ -842,9 +855,9 @@
+                     SonifyLibraryHost(
+                         source = source,
+                         session = session,
+-                        snapshot = if (source == MusicSource.Local && importedRows.isNotEmpty()) {
++                        snapshot = if (importedRows.isNotEmpty()) {
+                             val base = snapshot ?: NeteaseLibrarySnapshot(emptyList(), emptyList(), emptyList())
+-                            base.copy(playlists = importedRows + base.playlists)
++                            base.copy(playlists = (base.playlists + importedRows).distinctBy { it.id })
+                         } else snapshot,
+                         providerAlbums = visibleAlbums,
+                         providerArtists = visibleArtists,
+@@ -931,6 +944,8 @@
+                                         onSelected = { selectedPage = it },
+                                         source = source,
+                                         forcedPageName = forcedPageName,
++                                        hasImportedAlbums = hasVisibleAlbums,
++                                        hasImportedArtists = hasVisibleArtists,
+                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                     )
+                                 }
+@@ -1089,8 +1104,24 @@
+                                             sort = librarySort,
+                                         )
+                                     }
++                                    val paneDensity = LocalDensity.current
++                                    val paneContainer = com.lladlam.melox.ui.layout.LocalMeloXPaneSize.current
++                                        ?: androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
++                                    val paneWidthDp = with(paneDensity) { paneContainer.width.toDp().value.roundToInt() }
++                                    val songColumns = com.lladlam.melox.ui.layout.MeloSnowTabletGridPolicy.librarySongColumns(
++                                        paneWidthDp = paneWidthDp,
++                                        inSplitPane = splitPlaylistDetail,
++                                        fontScale = paneDensity.fontScale,
++                                        deviceProfile = window.deviceProfile,
++                                    )
++                                    val collectionColumns = com.lladlam.melox.ui.layout.MeloSnowTabletGridPolicy.libraryCollectionColumns(
++                                        paneWidthDp = paneWidthDp,
++                                        fontScale = paneDensity.fontScale,
++                                        deviceProfile = window.deviceProfile,
++                                    )
+                                     when (selectedPage) {
+                                         MeloXLibraryPage.Songs -> MeloXLibrarySongsPage(
++                                            columns = songColumns,
+                                             songs = filteredLikedSongs,
+                                             onPlay = { song ->
+                                                 PlaybackCommands.playQueue(
+@@ -1201,6 +1232,7 @@
+                                         }
+ 
+                                         MeloXLibraryPage.History -> MeloXLibrarySongsPage(
++                                            columns = songColumns,
+                                             songs = filteredRecentSongs,
+                                             onPlay = { song ->
+                                                 PlaybackCommands.playQueue(
+@@ -1222,6 +1254,7 @@
+                                         MeloXLibraryPage.Downloads -> MeloXLibraryDownloadsPage(downloadStore)
+ 
+                                         MeloXLibraryPage.Albums -> MeloXLibraryCoverListPage(
++                                            columns = collectionColumns,
+                                             rows = filteredSavedAlbums.map { album ->
+                                                 MeloXLibraryCoverRow(
+                                                     key = album.id.sourceId.value + ":" + album.id.value,
+@@ -1244,6 +1277,7 @@
+ )
+ 
+                                         MeloXLibraryPage.Artists -> MeloXLibraryCoverListPage(
++                                            columns = collectionColumns,
+                                             rows = filteredFollowedArtists.map { artist ->
+                                                 MeloXLibraryCoverRow(
+                                                     key = artist.id.sourceId.value + ":" + artist.id.value,
+@@ -2022,7 +2056,9 @@
+         if (source == MusicSource.Netease) null
+         else runCatching { MeloXMusicProviders.create(pickerContext).require(source) }.getOrNull()
+     }
+-    val pages = MeloXLibraryPage.entries.filter { it.isEnabled(source, pageProvider) || it.name == forcedPageName }
++    val pages = MeloXLibraryPage.entries.filter {
++        it.isEnabled(source, pageProvider, (albumCount ?: 0) > 0, (artistCount ?: 0) > 0) || it.name == forcedPageName
++    }
+     val counts = mapOf(
+         MeloXLibraryPage.Songs to likedCount,
+         MeloXLibraryPage.Playlists to playlistCount,
+@@ -2069,6 +2105,8 @@
+     onSelected: (MeloXLibraryPage) -> Unit,
+     source: MusicSource,
+     forcedPageName: String? = null,
++    hasImportedAlbums: Boolean = false,
++    hasImportedArtists: Boolean = false,
+     modifier: Modifier = Modifier,
+ ) {
+     val pickerContext = LocalContext.current.applicationContext
+@@ -2079,7 +2117,9 @@
+             runCatching { MeloXMusicProviders.create(pickerContext).require(source) }.getOrNull()
+         }
+     }
+-    val pages = MeloXLibraryPage.entries.filter { it.isEnabled(source, pageProvider) || it.name == forcedPageName }
++    val pages = MeloXLibraryPage.entries.filter {
++        it.isEnabled(source, pageProvider, hasImportedAlbums, hasImportedArtists) || it.name == forcedPageName
++    }
+     val panelShape = MeloXShapes.compact
+     val lensShape = RoundedCornerShape(15.dp)
+     val panelBackdrop = rememberLayerBackdrop()
+@@ -2202,6 +2242,7 @@
+     onPlay: (SearchSong) -> Unit,
+     onPlayAll: () -> Unit,
+     onHeartMode: (() -> Unit)? = null,
++    columns: Int = 1,
+     // 🔴 2026-11-16（用户：「音乐库上半区固定，不能被上滑」）：头部（大标题/分段条/
+     //   搜索框）改为**列表头部 item**，随内容一起滚走（官方 glasmio 结构）。
+     header: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null,
+@@ -2248,9 +2289,30 @@
+             }
+             MeloXInsetDivider(leading = 68.dp)
+         }
+-        items(songs, key = { it.id }) { song ->
+-            MeloXLibraryTrackRow(song = song, onClick = { onPlay(song) })
+-            MeloXInsetDivider(leading = 68.dp)
++        if (columns <= 1) {
++            items(songs, key = { it.id }) { song ->
++                MeloXLibraryTrackRow(song = song, onClick = { onPlay(song) })
++                MeloXInsetDivider(leading = 68.dp)
++            }
++        } else {
++            val songRows = songs.chunked(columns)
++            items(songRows.size, key = { idx -> "song-row:$idx:${songRows[idx].first().id}" }) { rowIndex ->
++                val pair = songRows[rowIndex]
++                Row(
++                    modifier = Modifier.fillMaxWidth(),
++                    horizontalArrangement = Arrangement.spacedBy(8.dp),
++                ) {
++                    pair.forEach { song ->
++                        Column(modifier = Modifier.weight(1f)) {
++                            MeloXLibraryTrackRow(song = song, onClick = { onPlay(song) })
++                            MeloXInsetDivider(leading = 68.dp)
++                        }
++                    }
++                    repeat(columns - pair.size) {
++                        Spacer(modifier = Modifier.weight(1f))
++                    }
++                }
++            }
+         }
+     }
+ }
+@@ -2347,6 +2409,7 @@
+     rows: List<MeloXLibraryCoverRow>,
+     @androidx.annotation.StringRes emptyRes: Int,
+     onClick: (Int) -> Unit,
++    columns: Int = 1,
+     // 🔴 2026-11-16（用户：「音乐库上半区固定，不能被上滑」）：头部随列表滚走。
+     header: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null,
+ ) {
+@@ -2373,40 +2436,95 @@
+         contentPadding = PaddingValues(bottom = MeloXBottomContentClearance),
+     ) {
+         header?.invoke(this)
+-        items(rows.size, key = { index -> "$index:${rows[index].key}" }) { index ->
+-            val row = rows[index]
+-            Row(
+-                modifier = Modifier
+-                    .fillMaxWidth()
+-                    .height(72.dp)
+-                    .clickable { onClick(index) }
+-                    .padding(horizontal = 18.dp, vertical = 7.dp),
+-                verticalAlignment = Alignment.CenterVertically,
+-            ) {
+-                AsyncImage(
+-                    model = thumbnailArtwork(row.artworkUrl),
+-                    contentDescription = null,
+-                    contentScale = ContentScale.Crop,
++        if (columns <= 1) {
++            items(rows.size, key = { index -> "$index:${rows[index].key}" }) { index ->
++                val row = rows[index]
++                Row(
+                     modifier = Modifier
+-                        .size(52.dp)
+-                        .clip(RoundedCornerShape(8.dp)),
+-                )
+-                Column(Modifier.padding(start = 14.dp).weight(1f)) {
+-                    Text(
+-                        row.title,
+-                        maxLines = 1,
+-                        overflow = TextOverflow.Ellipsis,
+-                        fontSize = 16.sp,
+-                        color = MaterialTheme.colorScheme.onBackground,
++                        .fillMaxWidth()
++                        .height(72.dp)
++                        .clickable { onClick(index) }
++                        .padding(horizontal = 18.dp, vertical = 7.dp),
++                    verticalAlignment = Alignment.CenterVertically,
++                ) {
++                    AsyncImage(
++                        model = thumbnailArtwork(row.artworkUrl),
++                        contentDescription = null,
++                        contentScale = ContentScale.Crop,
++                        modifier = Modifier
++                            .size(52.dp)
++                            .clip(RoundedCornerShape(8.dp)),
+                     )
+-                    if (row.subtitle.isNotBlank()) {
++                    Column(Modifier.padding(start = 14.dp).weight(1f)) {
+                         Text(
+-                            row.subtitle,
++                            row.title,
+                             maxLines = 1,
+                             overflow = TextOverflow.Ellipsis,
+-                            fontSize = 13.sp,
+-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.46f),
++                            fontSize = 16.sp,
++                            color = MaterialTheme.colorScheme.onBackground,
+                         )
++                        if (row.subtitle.isNotBlank()) {
++                            Text(
++                                row.subtitle,
++                                maxLines = 1,
++                                overflow = TextOverflow.Ellipsis,
++                                fontSize = 13.sp,
++                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.46f),
++                            )
++                        }
++                    }
++                }
++            }
++        } else {
++            val rowCount = (rows.size + columns - 1) / columns
++            items(rowCount, key = { r -> "cover-grid:$r:${rows[r * columns].key}" }) { r ->
++                Row(
++                    modifier = Modifier
++                        .fillMaxWidth()
++                        .padding(horizontal = 16.dp, vertical = 8.dp),
++                    horizontalArrangement = Arrangement.spacedBy(14.dp),
++                ) {
++                    for (c in 0 until columns) {
++                        val index = r * columns + c
++                        val row = rows.getOrNull(index)
++                        if (row != null) {
++                            Column(
++                                modifier = Modifier
++                                    .weight(1f)
++                                    .clip(RoundedCornerShape(10.dp))
++                                    .clickable { onClick(index) },
++                                verticalArrangement = Arrangement.spacedBy(6.dp),
++                            ) {
++                                AsyncImage(
++                                    model = thumbnailArtwork(row.artworkUrl),
++                                    contentDescription = null,
++                                    contentScale = ContentScale.Crop,
++                                    modifier = Modifier
++                                        .fillMaxWidth()
++                                        .aspectRatio(1f)
++                                        .clip(RoundedCornerShape(10.dp)),
++                                )
++                                Text(
++                                    row.title,
++                                    maxLines = 1,
++                                    overflow = TextOverflow.Ellipsis,
++                                    fontSize = 15.sp,
++                                    fontWeight = FontWeight.Medium,
++                                    color = MaterialTheme.colorScheme.onBackground,
++                                )
++                                if (row.subtitle.isNotBlank()) {
++                                    Text(
++                                        row.subtitle,
++                                        maxLines = 1,
++                                        overflow = TextOverflow.Ellipsis,
++                                        fontSize = 12.sp,
++                                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.46f),
++                                    )
++                                }
++                            }
++                        } else {
++                            Spacer(modifier = Modifier.weight(1f))
++                        }
+                     }
+                 }
+             }

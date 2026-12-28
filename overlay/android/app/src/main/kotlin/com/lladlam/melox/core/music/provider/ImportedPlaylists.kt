@@ -186,6 +186,84 @@ internal object ImportedPlaylists {
         }, checkCurrent)
         revisionState.intValue++
     }
+
+    /**
+     * Renames a local imported playlist copy without modifying any remote platform playlist.
+     * Original platform `source` and `id` remain preserved in the snapshot header.
+     */
+    @Synchronized
+    fun renameLocal(app: Context, row: MusicPlaylistSummary, newTitle: String, expectedRevision: Int): MusicPlaylistSummary {
+        require(owns(row))
+        val cleanTitle = newTitle.trim()
+        require(cleanTitle.isNotEmpty() && cleanTitle.length <= 200) { "歌单名称不能为空且不超过 200 字" }
+        check(revision == expectedRevision) { "歌单已更新，请重新选择" }
+        val dest = file(app, row.id.value)
+        val existing = readTransferPlaylist(dest, row.id.value, LibraryTransfer.maxRows)
+        val renamedMeta = existing.row.copy(title = cleanTitle)
+        if (renamedMeta.title == existing.row.title) return summary(row.id.value, header(renamedMeta, existing.tracks.size))
+        writeImportedLines(dest, {
+            sequenceOf(header(renamedMeta, existing.tracks.size).toString()) + existing.tracks.asSequence().map(::encodeTrack)
+        })
+        revisionState.intValue++
+        return summary(row.id.value, header(renamedMeta, existing.tracks.size))
+    }
+
+    /** Removes one track at [trackIndex] from a local imported playlist copy; remote playlist stays untouched. */
+    @Synchronized
+    fun removeTrackLocal(app: Context, row: MusicPlaylistSummary, trackIndex: Int, expectedRevision: Int): Int {
+        require(owns(row))
+        check(revision == expectedRevision) { "歌单已更新，请重试" }
+        val dest = file(app, row.id.value)
+        val existing = readTransferPlaylist(dest, row.id.value, LibraryTransfer.maxRows)
+        require(trackIndex in existing.tracks.indices) { "曲目位置无效" }
+        val updated = existing.tracks.toMutableList().apply { removeAt(trackIndex) }
+        writeImportedLines(dest, {
+            sequenceOf(header(existing.row, updated.size).toString()) + updated.asSequence().map(::encodeTrack)
+        })
+        revisionState.intValue++
+        return updated.size
+    }
+
+    /** Reorders a track inside a local imported playlist copy; remote playlist stays untouched. */
+    @Synchronized
+    fun reorderTrackLocal(app: Context, row: MusicPlaylistSummary, fromIndex: Int, toIndex: Int, expectedRevision: Int) {
+        require(owns(row))
+        check(revision == expectedRevision) { "歌单已更新，请重试" }
+        val dest = file(app, row.id.value)
+        val existing = readTransferPlaylist(dest, row.id.value, LibraryTransfer.maxRows)
+        require(fromIndex in existing.tracks.indices) { "曲目起点无效" }
+        val boundedTarget = toIndex.coerceIn(0, existing.tracks.lastIndex)
+        if (fromIndex == boundedTarget) return
+        val updated = existing.tracks.toMutableList()
+        val moved = updated.removeAt(fromIndex)
+        updated.add(boundedTarget, moved)
+        writeImportedLines(dest, {
+            sequenceOf(header(existing.row, updated.size).toString()) + updated.asSequence().map(::encodeTrack)
+        })
+        revisionState.intValue++
+    }
+
+    /** Appends missing tracks to a local imported playlist copy; preserves original platform source integrity. */
+    @Synchronized
+    fun addTracksLocal(app: Context, row: MusicPlaylistSummary, incoming: List<MusicTrack>, expectedRevision: Int): Int {
+        require(owns(row))
+        check(revision == expectedRevision) { "歌单已更新，请重试" }
+        if (incoming.isEmpty()) return 0
+        val dest = file(app, row.id.value)
+        val existing = readTransferPlaylist(dest, row.id.value, LibraryTransfer.maxRows)
+        require(incoming.all { it.id.sourceId == existing.row.id.sourceId && it.title.isNotBlank() }) {
+            "仅支持向本机歌单副本追加同来源曲目"
+        }
+        val updated = appendMissingOccurrences(existing.tracks, incoming)
+        val added = updated.size - existing.tracks.size
+        if (added <= 0) return 0
+        require(updated.size <= LibraryTransfer.maxRows)
+        writeImportedLines(dest, {
+            sequenceOf(header(existing.row, updated.size).toString()) + updated.asSequence().map(::encodeTrack)
+        })
+        revisionState.intValue++
+        return added
+    }
 }
 
 /** Preserve repeated tracks within a page. Reject looping pages and partial reads before publishing. */

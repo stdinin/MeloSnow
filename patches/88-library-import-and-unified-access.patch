@@ -1,0 +1,417 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
+@@ -64,6 +64,7 @@
+     var playlists by remember { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
+     var imported by remember(source) { mutableStateOf<Set<MusicResourceId>>(emptySet()) }
+     var unfinished by remember(source) { mutableStateOf<Set<MusicResourceId>>(emptySet()) }
++    var failedPlaylists by remember(source) { mutableStateOf<Set<MusicResourceId>>(emptySet()) }
+     var refresh by remember { mutableStateOf(0) }
+     var collectionMessage by remember(source, refresh, providerGeneration) { mutableStateOf<String?>(null) }
+     var checkpointFailed by remember(source) { mutableStateOf(false) }
+@@ -234,6 +235,41 @@
+                         }
+                     }
+                     if (!running && selectedTargets.isEmpty()) {
++                        val builtInSource = source?.builtIn
++                        if (builtInSource != null && builtInSource in setOf(
++                                com.lladlam.melox.core.music.model.MusicSource.Netease,
++                                com.lladlam.melox.core.music.model.MusicSource.QQMusic,
++                                com.lladlam.melox.core.music.model.MusicSource.Kugou,
++                                com.lladlam.melox.core.music.model.MusicSource.Kuwo,
++                            )
++                        ) {
++                            MeloXGlassButton(onClick = {
++                                collectionMessage = null
++                                stopped = false
++                                total = 1
++                                results = emptyList()
++                                task = scope.launch {
++                                    try {
++                                        val report = com.lladlam.melox.core.music.provider.MeloXUnifiedFavorites.initialize(
++                                            app,
++                                            setOf(builtInSource),
++                                        )
++                                        val failureText = report.failures.firstOrNull()?.message
++                                        collectionMessage = if (failureText != null) {
++                                            "收藏歌曲导入失败：$failureText（已保留原有本地收藏）"
++                                        } else {
++                                            "收藏歌曲已导入本机「我喜欢」（当前共 ${report.total} 首，自动去重）"
++                                        }
++                                    } catch (e: CancellationException) {
++                                        throw e
++                                    } catch (_: Exception) {
++                                        collectionMessage = "收藏歌曲导入失败，已保留原副本。请检查登录状态并重试。"
++                                    } finally {
++                                        task = null
++                                    }
++                                }
++                            }) { Text("导入收藏歌曲到「我喜欢」") }
++                        }
+                         picker?.collections?.forEach { (label, save) ->
+                             MeloXGlassButton(onClick = {
+                                 collectionMessage = null
+@@ -282,13 +318,58 @@
+             }
+         }
+         items(playlists, key = { "playlist:${it.id.sourceId.value}:${it.id.value}" }) { playlist ->
++            val singleSave = picker?.saveLocal
++            val rowStatus = com.lladlam.melox.core.music.provider.MeloSnowLibraryOrganizer.importRowSubtitle(
++                trackCount = playlist.trackCount,
++                isImported = playlist.id in imported,
++                isPending = playlist.id in unfinished,
++                isFailed = playlist.id in failedPlaylists,
++            )
+             MeloXPreferenceRow(
+                 title = playlist.title,
+-                subtitle = playlist.trackCount?.let { stringResource(R.string.playlist_migration_track_count, it) },
++                subtitle = rowStatus.ifBlank { null },
+                 trailing = {
+-                    MeloXGlassToggle(playlist.id in selectedPlaylists, { selected ->
+-                        selectedPlaylists = if (selected) selectedPlaylists + playlist.id else selectedPlaylists - playlist.id
+-                    }, enabled = !running)
++                    androidx.compose.foundation.layout.Row(
++                        horizontalArrangement = Arrangement.spacedBy(8.dp),
++                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
++                    ) {
++                        if (singleSave != null && availableTargets.isEmpty()) {
++                            MeloXGlassButton(
++                                onClick = {
++                                    results = emptyList()
++                                    stopped = false
++                                    total = 1
++                                    task = scope.launch(start = CoroutineStart.UNDISPATCHED) {
++                                        try {
++                                            val copied = try {
++                                                singleSave(playlist)
++                                            } catch (cancelled: CancellationException) {
++                                                throw cancelled
++                                            } catch (_: Exception) {
++                                                null
++                                            }
++                                            results = listOf(
++                                                PlaylistMigration.Result(playlist.title, "本机音乐库", copied ?: 0, 0, failed = copied == null),
++                                            )
++                                            if (copied != null) {
++                                                imported = imported + playlist.id
++                                                unfinished = unfinished - playlist.id
++                                                failedPlaylists = failedPlaylists - playlist.id
++                                            } else {
++                                                failedPlaylists = failedPlaylists + playlist.id
++                                            }
++                                        } finally {
++                                            task = null
++                                        }
++                                    }
++                                },
++                                enabled = !running,
++                            ) { Text(if (playlist.id in imported) "更新" else "导入") }
++                        }
++                        MeloXGlassToggle(playlist.id in selectedPlaylists, { selected ->
++                            selectedPlaylists = if (selected) selectedPlaylists + playlist.id else selectedPlaylists - playlist.id
++                        }, enabled = !running)
++                    }
+                 },
+             )
+         }
+@@ -310,6 +391,49 @@
+                             }
+                         }
+                         if (checkpointFailed) Text("未能保存导入进度，请刷新后重试。")
++                        if (failedPlaylists.isNotEmpty()) {
++                            MeloXGlassButton(onClick = {
++                                val retryRows = playlists.filter { it.id in failedPlaylists }
++                                if (retryRows.isEmpty()) return@MeloXGlassButton
++                                results = emptyList()
++                                stopped = false
++                                total = retryRows.size
++                                task = scope.launch(start = CoroutineStart.UNDISPATCHED) {
++                                    try {
++                                        checkpointFailed = false
++                                        var remaining = retryRows.map { it.id }.toSet()
++                                        localPicker.checkpoint(remaining)
++                                        unfinished = remaining
++                                        for (row in retryRows) {
++                                            val copied = try {
++                                                saveLocal(row)
++                                            } catch (cancelled: CancellationException) {
++                                                throw cancelled
++                                            } catch (_: Exception) {
++                                                null
++                                            }
++                                            results = results + PlaylistMigration.Result(row.title, "本机音乐库",
++                                                copied ?: 0, 0, failed = copied == null)
++                                            if (copied != null) {
++                                                imported = imported + row.id
++                                                failedPlaylists = failedPlaylists - row.id
++                                                remaining = remaining - row.id
++                                                unfinished = remaining
++                                                localPicker.checkpoint(remaining)
++                                            } else {
++                                                failedPlaylists = failedPlaylists + row.id
++                                            }
++                                        }
++                                    } catch (cancelled: CancellationException) {
++                                        throw cancelled
++                                    } catch (_: Exception) {
++                                        checkpointFailed = true
++                                    } finally {
++                                        task = null
++                                    }
++                                }
++                            }) { Text("重试失败项 (${failedPlaylists.size})") }
++                        }
+                         if (unfinished.isNotEmpty() && unfinished != selectedPlaylists) {
+                             MeloXGlassButton(onClick = { selectedPlaylists = unfinished }) {
+                                 Text("选中上次未完成的 ${unfinished.size} 个歌单")
+@@ -341,10 +465,13 @@
+                                                 copied ?: 0, 0, failed = copied == null)
+                                             if (copied != null) {
+                                                 imported = imported + row.id
++                                                failedPlaylists = failedPlaylists - row.id
+                                                 remaining = remaining - row.id
+                                                 selectedPlaylists = remaining
+                                                 unfinished = remaining
+                                                 localPicker.checkpoint(remaining)
++                                            } else {
++                                                failedPlaylists = failedPlaylists + row.id
+                                             }
+                                         }
+                                     } catch (cancelled: CancellationException) {
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
+@@ -676,33 +676,37 @@
+     val importedAlbums by androidx.compose.runtime.produceState<List<MusicAlbumSummary>>(
+         emptyList(), source, ImportedCollections.revision,
+     ) {
+-        value = if (source != MusicSource.Local) emptyList() else withContext(Dispatchers.IO) {
++        value = withContext(Dispatchers.IO) {
+             ImportedCollections.list(appContext, "albums").map { row ->
+                 MusicAlbumSummary(row.id, row.name, row.image,
+                     row.subtitle.orEmpty().split(" / ").filter { it.isNotBlank() }.map { MusicArtistRef(name = it) })
+             }
+         }
+     }
+-    val visibleAlbums = if (source == MusicSource.Local) importedAlbums else savedAlbums
++    val visibleAlbums = if (source == MusicSource.Local) importedAlbums else (savedAlbums + importedAlbums).distinctBy { it.id }
+     val importedArtists by androidx.compose.runtime.produceState<List<MusicArtistSummary>>(
+         emptyList(), source, ImportedCollections.revision,
+     ) {
+-        value = if (source != MusicSource.Local) emptyList() else withContext(Dispatchers.IO) {
++        value = withContext(Dispatchers.IO) {
+             ImportedCollections.list(appContext, "artists").map { row ->
+                 MusicArtistSummary(row.id, row.name, row.image, row.subtitle)
+             }
+         }
+     }
+-    val visibleArtists = if (source == MusicSource.Local) importedArtists else followedArtists
++    val visibleArtists = if (source == MusicSource.Local) importedArtists else (followedArtists + importedArtists).distinctBy { it.id }
+     val importedRows by androidx.compose.runtime.produceState<List<NeteasePlaylistSummary>>(
+         emptyList(), source, ImportedPlaylists.revision,
+     ) {
+-        value = if (source != MusicSource.Local) emptyList() else withContext(Dispatchers.IO) {
++        value = withContext(Dispatchers.IO) {
+             ImportedPlaylists.list(appContext).map { row ->
+                 MeloXLegacyUiBridge.playlist(row).copy(isMeloXLocal = true)
+             }
+         }
+     }
++    var librarySort by rememberSaveable(source.name) {
++        mutableStateOf(com.lladlam.melox.core.music.provider.MeloSnowLibrarySort.Default)
++    }
++    var libraryLocalImportsOnly by rememberSaveable(source.name) { mutableStateOf(false) }
+     var pendingRemoval by remember(source) { mutableStateOf<Pair<MusicPlaylistSummary, Int>?>(null) }
+     pendingRemoval?.let { (row, revision) ->
+         com.lladlam.melox.ui.glass.MeloXAlertDialog(
+@@ -766,7 +770,9 @@
+     BackHandler(enabled = selectedAlbum != null) { selectedAlbum = null }
+     BackHandler(enabled = selectedArtist != null) { selectedArtist = null }
+ 
+-    if (source == MusicSource.Netease && !session.isLoggedIn && !MeloXUnifiedFavorites.enabled(appContext)) {
++    if (source == MusicSource.Netease && !session.isLoggedIn && !MeloXUnifiedFavorites.enabled(appContext) &&
++        importedRows.isEmpty() && importedAlbums.isEmpty() && importedArtists.isEmpty()
++    ) {
+         MeloXLibraryLoginUnavailable(onLogin, source)
+         return
+     }
+@@ -936,6 +942,51 @@
+                                             modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp),
+                                         )
+                                     }
++                                    item(key = "library-header:sort-filter") {
++                                        LazyRow(
++                                            contentPadding = PaddingValues(horizontal = 16.dp),
++                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
++                                            modifier = Modifier.padding(bottom = 6.dp),
++                                        ) {
++                                            val sortChoices = listOf(
++                                                com.lladlam.melox.core.music.provider.MeloSnowLibrarySort.Default,
++                                                com.lladlam.melox.core.music.provider.MeloSnowLibrarySort.TitleAsc,
++                                                com.lladlam.melox.core.music.provider.MeloSnowLibrarySort.TrackCountDesc,
++                                                com.lladlam.melox.core.music.provider.MeloSnowLibrarySort.SourceGrouped,
++                                            )
++                                            items(sortChoices.size, key = { "sort:${sortChoices[it].name}" }) { idx ->
++                                                val option = sortChoices[idx]
++                                                val active = librarySort == option
++                                                Text(
++                                                    text = option.label,
++                                                    fontSize = 12.sp,
++                                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.62f),
++                                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
++                                                    modifier = Modifier
++                                                        .clip(RoundedCornerShape(14.dp))
++                                                        .background(MaterialTheme.colorScheme.onBackground.copy(alpha = if (active) 0.11f else 0.05f))
++                                                        .clickable { librarySort = option }
++                                                        .padding(horizontal = 11.dp, vertical = 6.dp),
++                                                )
++                                            }
++                                            if (importedRows.isNotEmpty() || importedAlbums.isNotEmpty() || importedArtists.isNotEmpty()) {
++                                                item(key = "filter:local-imported") {
++                                                    val active = libraryLocalImportsOnly
++                                                    Text(
++                                                        text = "仅本机导入",
++                                                        fontSize = 12.sp,
++                                                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.62f),
++                                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
++                                                        modifier = Modifier
++                                                            .clip(RoundedCornerShape(14.dp))
++                                                            .background(MaterialTheme.colorScheme.onBackground.copy(alpha = if (active) 0.11f else 0.05f))
++                                                            .clickable { libraryLocalImportsOnly = !libraryLocalImportsOnly }
++                                                            .padding(horizontal = 11.dp, vertical = 6.dp),
++                                                    )
++                                                }
++                                            }
++                                        }
++                                    }
+                                 }
+                             }
+                             Column(
+@@ -1000,9 +1051,9 @@
+                                             )
+                                         }
+                                     }
+-                                    val filteredPlaylists = remember(data.playlists, libraryQuery, importedRows, source) {
+-                                        val imports = if (source == MusicSource.Local) importedRows else emptyList()
+-                                        (imports + data.playlists).filter { playlist ->
++                                    val filteredPlaylists = remember(data.playlists, libraryQuery, importedRows, source, librarySort, libraryLocalImportsOnly) {
++                                        val combined = if (libraryLocalImportsOnly) importedRows else (data.playlists + importedRows).distinctBy { it.id }
++                                        val matched = combined.filter { playlist ->
+                                             librarySearchMatches(
+                                                 libraryQuery,
+                                                 playlist.name,
+@@ -1011,24 +1062,32 @@
+                                                 playlist.providerPlaylist?.description,
+                                             )
+                                         }
+-                                    }
+-                                    val filteredSavedAlbums = remember(visibleAlbums, libraryQuery) {
+-                                        visibleAlbums.filter { album ->
+-                                            librarySearchMatches(
+-                                                libraryQuery,
+-                                                album.title,
+-                                                album.artists.joinToString(" / ") { it.name },
++                                        val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
++                                        when (librarySort) {
++                                            com.lladlam.melox.core.music.provider.MeloSnowLibrarySort.Default -> matched
++                                            com.lladlam.melox.core.music.provider.MeloSnowLibrarySort.TitleAsc -> matched.sortedWith(compareBy(collator) { it.name })
++                                            com.lladlam.melox.core.music.provider.MeloSnowLibrarySort.TitleDesc -> matched.sortedWith(compareByDescending(collator) { it.name })
++                                            com.lladlam.melox.core.music.provider.MeloSnowLibrarySort.TrackCountDesc -> matched.sortedByDescending { it.trackCount }
++                                            com.lladlam.melox.core.music.provider.MeloSnowLibrarySort.SourceGrouped -> matched.sortedWith(
++                                                compareBy<NeteasePlaylistSummary> { it.creatorName.ifBlank { "本机" } }.thenBy(collator) { it.name },
+                                             )
+                                         }
+                                     }
+-                                    val filteredFollowedArtists = remember(visibleArtists, libraryQuery) {
+-                                        visibleArtists.filter { artist ->
+-                                            librarySearchMatches(
+-                                                libraryQuery,
+-                                                artist.name,
+-                                                artist.description,
+-                                            )
+-                                        }
++                                    val filteredSavedAlbums = remember(visibleAlbums, importedAlbums, libraryQuery, librarySort, libraryLocalImportsOnly) {
++                                        val base = if (libraryLocalImportsOnly) importedAlbums else visibleAlbums
++                                        com.lladlam.melox.core.music.provider.MeloSnowLibraryOrganizer.organizeAlbums(
++                                            albums = base,
++                                            query = libraryQuery,
++                                            sort = librarySort,
++                                        )
++                                    }
++                                    val filteredFollowedArtists = remember(visibleArtists, importedArtists, libraryQuery, librarySort, libraryLocalImportsOnly) {
++                                        val base = if (libraryLocalImportsOnly) importedArtists else visibleArtists
++                                        com.lladlam.melox.core.music.provider.MeloSnowLibraryOrganizer.organizeArtists(
++                                            artists = base,
++                                            query = libraryQuery,
++                                            sort = librarySort,
++                                        )
+                                     }
+                                     when (selectedPage) {
+                                         MeloXLibraryPage.Songs -> MeloXLibrarySongsPage(
+@@ -1081,13 +1140,13 @@
+                                                 selectedPlaylist = it
+                                             },
+                                             canRemovePlaylist = {
+-                                                if (it.isMeloXLocal) source == MusicSource.Local && ImportedPlaylists.owns(it.providerPlaylist)
++                                                if (it.isMeloXLocal) ImportedPlaylists.owns(it.providerPlaylist)
+                                                 else nativeRemoval(it) != null
+                                             },
+                                             onRemovePlaylist = remove@ { target ->
+                                                 if (target.isMeloXLocal) {
+                                                     val row = target.providerPlaylist ?: return@remove
+-                                                    if (source == MusicSource.Local && ImportedPlaylists.owns(row)) {
++                                                    if (ImportedPlaylists.owns(row)) {
+                                                         pendingRemoval = row to ImportedPlaylists.revision
+                                                     }
+                                                     return@remove
+@@ -4233,7 +4292,26 @@
+                                 val memberOnly = providerMemberOnly?.takeIf { playlist?.isEditable == true && member != null }
+                                 val canRemove = song.providerTrack != null &&
+                                     (sync !is PlaylistRemoveMemberCapability || sync.allowsUniqueTrackRemovalWithoutMembers || member != null)
+-                                if (imported != null) null else if (initialPlaylist.isMeloXLocal && song.providerTrack != null) {
++                                if (imported != null) {
++                                    MeloXSwipeAction(context.getString(R.string.library_remove_song), MeloXSymbol.Trash, Color(0xFFFF3B30)) {
++                                        val rawIndex = detail?.songs?.indexOfFirst { it === song } ?: -1
++                                        if (rawIndex >= 0) {
++                                            val rev = ImportedPlaylists.revision
++                                            scope.launch {
++                                                try {
++                                                    withContext(Dispatchers.IO) {
++                                                        ImportedPlaylists.removeTrackLocal(appContext, imported, rawIndex, rev)
++                                                    }
++                                                    refreshPlaylist()
++                                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
++                                                    throw cancelled
++                                                } catch (failure: Exception) {
++                                                    errorMessage = failure.message ?: context.getString(R.string.library_remove_failed)
++                                                }
++                                            }
++                                        }
++                                    }
++                                } else if (initialPlaylist.isMeloXLocal && song.providerTrack != null) {
+                                     MeloXSwipeAction(context.getString(R.string.library_remove_song), MeloXSymbol.Trash, Color(0xFFFF3B30)) {
+                                         MeloXUnifiedFavorites.remove(appContext, requireNotNull(song.providerTrack))
+                                     }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyLibraryHost.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyLibraryHost.kt
+@@ -279,10 +279,18 @@
+             MeloXUnifiedFavorites.tracks(appContext).map(MeloXLegacyUiBridge::track)
+         } else emptyList()
+     }
+-    val localPlaylistTargets: List<SonifyPlaylistTarget> = remember(downloadedPlaylists, snapshot, source) {
+-        val imports = snapshot?.playlists.orEmpty().filter {
+-            source == MusicSource.Local && it.isMeloXLocal && ImportedPlaylists.owns(it.providerPlaylist)
+-        }.map { SonifyPlaylistTarget(summary = it) }
++    val importedSnapshotSummaries = remember(ImportedPlaylists.revision, appContext) {
++        ImportedPlaylists.list(appContext).map { row ->
++            MeloXLegacyUiBridge.playlist(row).copy(isMeloXLocal = true)
++        }
++    }
++    val localPlaylistTargets: List<SonifyPlaylistTarget> = remember(downloadedPlaylists, snapshot, importedSnapshotSummaries, source) {
++        val fromSnapshot = snapshot?.playlists.orEmpty().filter {
++            it.isMeloXLocal && ImportedPlaylists.owns(it.providerPlaylist)
++        }
++        val imports = (fromSnapshot + importedSnapshotSummaries)
++            .distinctBy { it.providerPlaylist?.id ?: it.id }
++            .map { SonifyPlaylistTarget(summary = it) }
+         imports + downloadedPlaylists.map { downloaded ->
+             SonifyPlaylistTarget(
+                 summary = NeteasePlaylistSummary(
