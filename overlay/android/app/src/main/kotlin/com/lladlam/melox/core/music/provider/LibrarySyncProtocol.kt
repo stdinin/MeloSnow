@@ -174,7 +174,9 @@ internal object LibrarySyncProtocol {
     fun nextCounter(observed: Collection<LibrarySyncOperation>, localCounter: Long): Long {
         require(localCounter >= 0)
         val maxObserved = observed.maxOfOrNull { it.counter } ?: 0L
-        return maxOf(localCounter, maxObserved) + 1L
+        val current = maxOf(localCounter, maxObserved)
+        check(current < Long.MAX_VALUE) { "同步逻辑时钟已耗尽" }
+        return current + 1L
     }
 
     private fun compare(left: LibrarySyncOperation, right: LibrarySyncOperation): Int =
