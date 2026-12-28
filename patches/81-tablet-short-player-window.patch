@@ -1,0 +1,70 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSNowPlayingScene.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSNowPlayingScene.kt
+@@ -1507,27 +1507,15 @@
+ 
+     // 平板双栏在横屏高度不足时只会留下很小的封面，控制条也会跟着被压窄。
+     // 根据剩余高度回收空白，保留放得下封面和控件的窗口的尺寸与落点。
+-    val reclaimableSpace = 64.dp
+-    val compression = if (defaultBudget + reclaimableSpace >= 160.dp) {
+-        ((260.dp - defaultBudget) / 60.dp).coerceIn(0f, 1f)
+-    } else {
+-        0f
+-    }
++    val compression = ((260.dp - defaultBudget) / 60.dp).coerceIn(0f, 1f)
+     val artworkGap = MeloXTabletLandscapeGap - 16.dp * compression
+     val controlsHeight = MeloXTabletLandscapeControlsBlock - 28.dp * compression
+     val margin = MeloXTabletLandscapeMargin - 10.dp * compression
+-    val artworkSize = if (compression > 0f) {
+-        minOf(artworkCap, leftWidth, maxHeight - artworkGap - controlsHeight - margin * 2f)
+-    } else {
+-        originalSize
+-    }
++    val artworkBudget = (maxHeight - artworkGap - controlsHeight - margin * 2f).coerceAtLeast(1.dp)
++    val artworkSize = minOf(artworkCap, artworkBudget)
+     val widerControls = minOf(420.dp, leftWidth - 16.dp)
+     val controlsWidth = maxOf(artworkSize, originalSize + (widerControls - originalSize) * compression)
+-    val artworkCenterY = if (compression > 0f || fraction != .43f) {
+-        (maxHeight - artworkGap - controlsHeight) / 2f
+-    } else {
+-        MeloXTabletLandscapeMargin + originalSize / 2f
+-    }
++    val artworkCenterY = (maxHeight - artworkGap - controlsHeight) / 2f
+ 
+     return MeloXTabletLandscapeLayout(
+         artworkSize = artworkSize,
+--- a/android/app/src/test/kotlin/com/lladlam/melox/ui/player/MeloXTabletLandscapeLayoutTest.kt
++++ b/android/app/src/test/kotlin/com/lladlam/melox/ui/player/MeloXTabletLandscapeLayoutTest.kt
+@@ -33,7 +33,7 @@
+         assertEquals(28.dp, layout.artworkGap)
+         assertEquals(351.dp, layout.controlsHeight)
+         val artworkTop = height * layout.artworkCenterYFraction - layout.artworkSize / 2f
+-        assertEquals(28f, artworkTop.value, 0.1f)
++        assertEquals(50.5f, artworkTop.value, 0.1f)
+     }
+ 
+     @Test
+@@ -61,14 +61,17 @@
+     }
+ 
+     @Test
+-    fun narrowWindowTooShortForTheCompactStackKeepsItsOriginalGeometry() {
+-        val layout = meloXTabletLandscapeLayout(700.dp, 480.dp)
++    fun shortWindowShrinksArtworkBeforeClippingControls() {
++        val height = 450.dp
++        val layout = meloXTabletLandscapeLayout(850.dp, height)
++        assertEquals(79.dp, layout.artworkSize)
++        assertEquals(323.dp, layout.controlsHeight)
++        val artworkTop = height * layout.artworkCenterYFraction - layout.artworkSize / 2f
++        assertEquals(18f, artworkTop.value, 0.1f)
++        assertEquals(18f, (height - artworkTop - layout.artworkSize -
++            layout.artworkGap - layout.controlsHeight).value, 0.1f)
++    }
+ 
+-        assertEquals(160.dp, layout.artworkSize)
+-        assertEquals(160.dp, layout.controlsWidth)
+-        assertEquals(28.dp, layout.artworkGap)
+-        assertEquals(351.dp, layout.controlsHeight)
+-    }
+     @Test
+     fun draggedWidthsKeepArtworkAndControlsInsideTheMeasuredLeftPane() {
+         val width = 1180.dp
