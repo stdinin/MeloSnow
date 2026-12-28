@@ -1,0 +1,55 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt
+@@ -543,7 +543,17 @@
+     //   可能是旧值（转屏、窗口模式切换首帧），拿它当 `expandedBound` 会让展开态高度短一截。
+     //   优先读窗口真实高度；拿不到（containerSize 为 0，首帧常见）再退回 Configuration。
+     val sheetDensity = androidx.compose.ui.platform.LocalDensity.current
+-    val sheetWindowHeightPx = LocalWindowInfo.current.containerSize.height
++    val windowSizePx = LocalWindowInfo.current.containerSize
++    val sheetWindowHeightPx = windowSizePx.height
++    val measuredViewport = windowSizePx.width > 0 && windowSizePx.height > 0
++    val viewportLandscape = if (measuredViewport) windowSizePx.width > windowSizePx.height else landscapeNow
++    val viewportSplit = if (measuredViewport) with(sheetDensity) {
++        tabletUsesListDetail(
++            windowSizePx.width.toDp().value.toInt(),
++            windowSizePx.height.toDp().value.toInt(),
++            MeloXSettingsRuntime.splitScreenEnabled,
++        )
++    } else listDetailMode
+     val sheetScreenHeight: Dp = if (sheetWindowHeightPx > 0) {
+         with(sheetDensity) { sheetWindowHeightPx.toDp() }
+     } else {
+@@ -634,10 +644,7 @@
+     //     （31 = 贴底间距 8dp + 盒子 110dp 与内容 64dp 的居中差 23dp）。
+     //   ⚠ 判据用 `LocalWindowInfo`（与 `windowSizePx` 同源），⛔ 不用 Configuration
+     //     —— 转屏期 Configuration 会晚 1~2 帧，那一帧会把锚点算错。
+-    val sheetLandscapeNoSplit = !MeloXSettingsRuntime.splitScreenEnabled &&
+-        androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.let {
+-            it.width > it.height
+-        }
++    val sheetLandscapeNoSplit = viewportLandscape && !viewportSplit
+     val sheetBottomReservation = with(sheetDensity) { sheetNavBottomPx.toDp() } +
+         if (sheetLandscapeNoSplit) {
+             // 真机标定（K20 横屏，像素实测）：附加 +5dp ⇒ 玻璃底边距屏底 **21dp**；
+@@ -830,12 +837,6 @@
+         MeloXShellGeom.onFrame = { chromeOcclusion.evaluate() }
+         onDispose { MeloXShellGeom.onFrame = null }
+     }
+-    val windowSizePx = LocalWindowInfo.current.containerSize
+-    val windowWidthDp = with(density) { windowSizePx.width.toDp() }
+-    val windowHeightDp = with(density) { windowSizePx.height.toDp() }
+-    val viewportSplit = if (windowSizePx.width > 0 && windowSizePx.height > 0) {
+-        tabletUsesListDetail(windowWidthDp.value.toInt(), windowHeightDp.value.toInt(), MeloXSettingsRuntime.splitScreenEnabled)
+-    } else listDetailMode
+     val viewportWidth = if (windowSizePx.width > 0) windowSizePx.width else
+         with(density) { windowConfiguration.screenWidthDp.dp.roundToPx() }
+     val leftPaneWidth = with(density) {
+@@ -2469,7 +2470,7 @@
+                 //   ⚠ 判据与 `splitChromeNow` 同源（窗口真实尺寸 + 同一个设置开关），
+                 //     转屏那一帧不会出现「分屏真值 + 非分屏真值」矛盾组合。
+                 val splitChromeNow = viewportSplit
+-                val landscapeUnifiedNow = !splitChromeNow && windowSizePx.width > windowSizePx.height
++                val landscapeUnifiedNow = sheetLandscapeNoSplit
+                 val splitSideRailNow = splitChromeNow &&
+                     MeloXSettingsRuntime.splitNavigationPosition.isSideRail
+                 val splitDockNow = splitChromeNow &&
