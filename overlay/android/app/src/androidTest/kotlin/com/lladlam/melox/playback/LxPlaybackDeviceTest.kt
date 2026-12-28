@@ -136,6 +136,27 @@ class LxPlaybackDeviceTest {
                 player.play()
             }
             await(instrumentation, player) { isPlaying }
+
+            onMain(instrumentation) {
+                repeat(24) { index ->
+                    player.seekTo(index % 2, index * 100L)
+                }
+                player.seekTo(1, 2_400)
+            }
+            await(instrumentation, player) {
+                isPlaying && currentMediaItem?.mediaId == "2" && currentPosition >= 2_350
+            }
+
+            val seconds = (InstrumentationRegistry.getArguments().getString("lxSoakSeconds") ?: "0").toInt()
+            require(seconds in 0..1_800)
+            if (seconds > 0) {
+                val deadline = SystemClock.elapsedRealtime() + seconds * 1_000L
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    await(instrumentation, player) { isPlaying }
+                    Thread.sleep(1_000)
+                }
+                await(instrumentation, player) { isPlaying }
+            }
         } finally {
             onMain(instrumentation) { active?.release() }
             wav.delete()
