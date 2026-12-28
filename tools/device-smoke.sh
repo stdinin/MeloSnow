@@ -40,6 +40,6 @@ classes=com.lladlam.melox.core.network.LxSongSearchDeviceTest,com.lladlam.melox.
 log="$PWD/device-smoke.log"
 "${device[@]}" shell am instrument -w -r -e class "$classes" \
     -e lxSoakSeconds "${MELOSNOW_LX_SOAK_SECONDS:-0}" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$log"
-grep -Eq '^OK \(14 tests\)' "$log"
+grep -Eq '^OK \(15 tests\)' "$log"
 if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|INSTRUMENTATION_STATUS_CODE: -[12]' "$log"; then exit 1; fi
-echo "Fourteen synthetic Android device smoke tests passed. QA apps remain installed; normal MeloSnow data was not touched."
+echo "Fifteen synthetic Android device smoke tests passed. QA apps remain installed; normal MeloSnow data was not touched."
