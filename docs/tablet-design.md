@@ -47,3 +47,10 @@
 ## 当前验证边界
 
 已运行生成树检查 `bash build.sh prepare`。在本地提取纯 Kotlin 几何函数，使用 Compose 的尺寸类型运行了 35 项 JUnit 测试，覆盖窗口尺寸、拖动边界、导航栏位置、播放器封面与控件预算。此结果只针对几何计算。代码提交 6075474 已通过 Android 编译和 JVM 回归。[QA #119](https://github.com/stdinin/MeloSnow/actions/runs/52224256455) 共 367 份报告，1,713 项通过、5 项跳过、0 项失败。旧发布脚本无法识别 Build-Tools 37 的签名输出，所以这次没有发布 APK。目标设备未连接，截图、系统栏和键盘效果、TalkBack、帧率以及播放旋转连续性等待设备验收。当前主要风险在切换分栏时的手势和过渡，以及大字号下播放器控制区的高度。
+
+[Android #121](https://github.com/stdinin/MeloSnow/actions/runs/52224871338) 在 53dcdbc 上使用新发布流程完成。该提交包含全部上述平板代码。367 份报告共 1,713 项通过、5 项跳过、0 项失败。[debug 构建归档](https://github.com/stdinin/MeloSnow/actions/runs/52224871338/artifacts/18022286994) 的 SHA-256 与 GitHub 一致。arm64 与通用 APK 均通过归档完整性检查，尚未在目标设备试装。
+
+| APK | SHA-256 |
+| --- | --- |
+| arm64 debug | ee5aa3240ef9ed8b5cff2d27c90a097304fff4c8e12d60a25a91f265d811d67f |
+| universal debug | 3b565697d6b07d4e60507510021b151a3dc46e1d0c7eec7e4bb0dab0c5a54fd6 |
