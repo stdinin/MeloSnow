@@ -135,4 +135,39 @@ class LxNativeRuntimeInteropTest {
             assertEquals(listOf("mg"), platforms)
         }
     }
+
+    @Test fun workerReceivesPreparedJsonAndBinaryRequestBodies() {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = okio.Buffer().also { checkNotNull(request.body).writeTo(it) }
+            val correct = if (request.url.encodedPath == "/json") {
+                org.json.JSONObject(body.readUtf8()).getJSONObject("nested").getInt("value") == 17
+            } else {
+                body.readByteArray().contentEquals(byteArrayOf(0x80.toByte(), 0xff.toByte()))
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body("{\"correct\":$correct}".toResponseBody()).build()
+        }.build()
+        LxUserRuntime(client).use { runtime ->
+            runtime.load(LxUserScript("""
+                lx.on("request", () => new Promise((resolve, reject) => {
+                  lx.request("https://example.invalid/json", {
+                    method: "POST", body: { nested: { value: 17 } }
+                  }, (error, response, json) => {
+                    if (error) return reject(error)
+                    lx.request("https://example.invalid/binary", {
+                      method: "POST", body: Uint8Array.from([0,128,255,0]).subarray(1,3)
+                    }, (error, response, binary) => {
+                      if (error) return reject(error)
+                      resolve({ json: json.correct, binary: binary.correct })
+                    })
+                  })
+                }))
+                lx.send("inited", { sources: {kw: {type:"music", actions:["lyric"], qualitys:[]}} })
+            """.trimIndent()))
+            val result = runtime.callAction("lyric", mapOf("source" to "kw")) as Map<*, *>
+            assertEquals(true, result["json"])
+            assertEquals(true, result["binary"])
+        }
+    }
 }
