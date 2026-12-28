@@ -1,0 +1,105 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteaseProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteaseProvider.kt
+@@ -39,7 +39,7 @@
+     private val cookieProvider: () -> String = { "" },
+     private val httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+     private val context: Context? = null,
+-) : MusicProvider, com.lladlam.melox.core.music.provider.AlbumCapability,
++) : MusicProvider, com.lladlam.melox.core.music.provider.CatalogSearchCapability, com.lladlam.melox.core.music.provider.PlaylistCapability, com.lladlam.melox.core.music.provider.AlbumCapability,
+     com.lladlam.melox.core.music.provider.ArtistCapability, com.lladlam.melox.core.music.provider.PlaylistTransferCapability, SearchCapability, LyricsCapability, PlaybackCapability, com.lladlam.melox.core.music.provider.DownloadCapability, LocalAggregationCapability, FavoriteTracksCapability, FavoriteMembershipReadCapability {
+     override fun transferSignedIn() = NeteaseSessionStore.containsMusicU(cookieProvider())
+     override fun bindTransfer(): com.lladlam.melox.core.music.provider.PlaylistTransfer =
+@@ -108,6 +108,56 @@
+                         bestBitrate = song.bestBitrate,
+                     )
+                 }
++
++    override suspend fun searchPlaylists(
++        query: String,
++        page: Int,
++        pageSize: Int,
++    ): MusicPage<com.lladlam.melox.core.music.model.MusicPlaylistSummary> = withContext(Dispatchers.IO) {
++        val safePage = page.coerceAtLeast(1)
++        val safeSize = pageSize.coerceIn(1, 50)
++        if (query.isBlank()) return@withContext MusicPage(emptyList(), safePage, safeSize, 0L, false)
++        parseNeteasePlaylistSearchPage(searchClient.lxWy.search(query, 1000, safePage, safeSize), safePage, safeSize)
++    }
++
++    override suspend fun searchAlbums(
++        query: String,
++        page: Int,
++        pageSize: Int,
++    ): MusicPage<com.lladlam.melox.core.music.model.MusicAlbumSummary> = withContext(Dispatchers.IO) {
++        val safePage = page.coerceAtLeast(1)
++        val safeSize = pageSize.coerceIn(1, 50)
++        if (query.isBlank()) return@withContext MusicPage(emptyList(), safePage, safeSize, 0L, false)
++        parseNeteaseAlbumSearchPage(searchClient.lxWy.search(query, 10, safePage, safeSize), safePage, safeSize)
++    }
++
++    override suspend fun searchArtists(
++        query: String,
++        page: Int,
++        pageSize: Int,
++    ): MusicPage<com.lladlam.melox.core.music.model.MusicArtistSummary> = withContext(Dispatchers.IO) {
++        val safePage = page.coerceAtLeast(1)
++        val safeSize = pageSize.coerceIn(1, 50)
++        if (query.isBlank()) return@withContext MusicPage(emptyList(), safePage, safeSize, 0L, false)
++        parseNeteaseArtistSearchPage(searchClient.lxWy.search(query, 100, safePage, safeSize), safePage, safeSize)
++    }
++
++    override suspend fun playlistDetail(
++        playlist: com.lladlam.melox.core.music.model.MusicPlaylistSummary,
++        page: Int,
++        pageSize: Int,
++    ) = withContext(Dispatchers.IO) {
++        require(playlist.id.sourceId.builtIn == source && page > 0 && pageSize in 1..200)
++        val raw = searchClient.lxWy.playlist(playlist.id.value.toLong())
++        val rows = searchClient.lxSongs(raw.optJSONArray("tracks") ?: org.json.JSONArray())
++        val offset = ((page - 1L) * pageSize).coerceAtMost(rows.size.toLong()).toInt()
++        com.lladlam.melox.core.music.model.MusicPlaylistDetail(
++            summary = playlist,
++            tracks = lxTracks(rows.drop(offset).take(pageSize)),
++            total = rows.size.toLong(),
++            hasMore = page.toLong() * pageSize < rows.size,
++        )
++    }
+ 
+     override suspend fun albumDetail(album: com.lladlam.melox.core.music.model.MusicAlbumSummary, page: Int, pageSize: Int) =
+         withContext(Dispatchers.IO) {
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -1187,6 +1187,12 @@
+                             onClose = {
+                                 queryField = TextFieldValue("")
+                                 query = ""
++                                livePreviewSongs = emptyList()
++                                livePreviewLoading = false
++                                providerSearchPage = 1
++                                providerSearchHasMore = false
++                                lxUnifiedPagination = null
++                                unifiedFailures = emptyList()
+                                 searchActive = false
+                                 keyboardController?.hide()
+                                 focusManager.clearFocus()
+@@ -1301,6 +1307,12 @@
+                         onClose = {
+                             queryField = TextFieldValue("")
+                             query = ""
++                            livePreviewSongs = emptyList()
++                            livePreviewLoading = false
++                            providerSearchPage = 1
++                            providerSearchHasMore = false
++                            lxUnifiedPagination = null
++                            unifiedFailures = emptyList()
+                             searchActive = false
+                             keyboardController?.hide()
+                             focusManager.clearFocus()
+@@ -1450,6 +1462,8 @@
+                     onLiveSongPlay = { index ->
+                         val keyword = query.trim()
+                         if (keyword.isNotBlank()) recordHistory(keyword)
++                        keyboardController?.hide()
++                        focusManager.clearFocus()
+                         ProviderPlaybackCommands.playQueueAt(
+                             context = context,
+                             tracks = livePreviewSongs,

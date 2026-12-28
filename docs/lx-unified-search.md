@@ -72,6 +72,7 @@ flowchart TD
 | 播放优先级与 ID 守卫 | `overlay/android/app/src/main/kotlin/com/lladlam/melox/playback/LxPlaybackPriority.kt` | `orderLxScriptsForPlayback`（杰翔优先）、`validateLxTrackIdMapping`（禁止跨平台 ID 复用及元数据不匹配）、`LxPlaybackPriorityChain` 四级回退编排 |
 | 播放管线接线补丁 | `patches/85-lx-playback-priority-and-id-guard.patch` | 接入 `LxUserPlaybackResolver`、`ProviderPlaybackResolver` 与 `NeteasePlaybackResolver`，落地四级播放优先级与 ID 校验 |
 | 搜索 UI 辅助与接线 | `overlay/android/app/src/main/kotlin/com/lladlam/melox/ui/search/LxSearchUiSupport.kt` + `patches/86-lx-unified-search-ui.patch` | 复用现有 MeloSnow UI：输入即搜索实时预览（350ms 防抖自动取消旧请求）、多平台建议回退、四分类并发搜索与分页、分类切换页码重置、部分失败与全失败提示 |
+| 网易云多源目录搜索补齐 | `overlay/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteaseCatalogSearchAdapter.kt` + `patches/87-netease-unified-catalog-search.patch` | 为 `NeteaseProvider` 补齐 `CatalogSearchCapability`（歌单/专辑/歌手分页搜索）与 `PlaylistCapability`（歌单详情），消除多源分类搜索时网易云报错缺口，并补齐实时结果点击收起键盘与清除重置逻辑 |
 
 ### 3.2 边界保护说明
 
@@ -86,9 +87,11 @@ flowchart TD
 
 ### 4.1 自动化测试总览（本地全量验证）
 
+- **补丁准备**：`bash build.sh prepare`（87 项补丁无冲突干净应用） → **PASS**
 - **签名配置回归**：`bash tools/test-signing.sh` → **PASS**
 - **Android Instrumentation 编译**：`:app:compileDebugAndroidTestKotlin` → **PASS**
-- **JVM 全量单元测试**：`:app:testDebugUnitTest` → **377 个测试套件，共 1764 项测试：1759 通过，5 跳过（既有），0 失败，0 错误**（较基线 `7717b8e` 新增 **17** 项测试全部通过）。
+- **Android Debug APK 全量打包**：`:app:assembleDebug`（产出 `app-arm64-v8a-debug.apk` / `app-armeabi-v7a-debug.apk` / `app-universal-debug.apk` 并通过 `apksigner verify`） → **PASS**
+- **JVM 全量单元测试**：`:app:testDebugUnitTest` → **379 个测试套件，共 1767 项测试：1762 通过，5 跳过（既有），0 失败，0 错误**（较基线 `7717b8e` 新增 **20** 项测试全部通过）。
 
 ### 4.2 需求场景覆盖矩阵
 
@@ -102,10 +105,10 @@ flowchart TD
 | 单一来源超时隔离 | `LxUnifiedSearchEngineTest.singleSourceTimeoutIsIsolatedAndDoesNotBreakOtherSources` | PASS |
 | 重复结果去重 | `LxUnifiedSearchEngineTest.deduplicatesDuplicatesWhilePreservingSameTitleDifferentVersions` | PASS |
 | 同名不同版本歌曲保留 | `LxUnifiedSearchEngineTest.deduplicatesDuplicatesWhilePreservingSameTitleDifferentVersions`（Original / Live / DJ / Remix / Instrumental） | PASS |
-| 杰翔搜索不可用（与公共搜索解耦） | `LxUnifiedSearchEngineTest.jiexiangPlaybackOnlyJsSourceIsExcludedFromPublicSearchWithoutBlockingCatalog` | PASS |
+| 杰翔搜索不可用（与公共搜索解耦） | `LxUnifiedSearchEngineTest.jiexiangPlaybackOnlyJsSourceIsExcludedFromPublicSearchWithoutBlockingCatalog` + `LxJiexiangContractTest.recognizesJiexiangMetadataAndEnforcesPlaybackOnlyCapabilities` | PASS |
 | 杰翔优先与解析失败后的四级回退 | `LxPlaybackPriorityTest.jiexiangScriptIsPrioritizedAheadOfOtherEnabledJsSources` + `LxPlaybackPriorityTest.fourTierPlaybackPriorityFallsBackCleanlyAfterJiexiangFailure` | PASS |
 | 歌曲 ID 映射错误拦截 | `LxPlaybackPriorityTest.rejectsCrossPlatformSongIdReuseAndCorruptedMetadata` | PASS |
-| 四分类并发与分页（歌曲/歌手/专辑/歌单） | `LxUnifiedSearchEngineTest.multiSourceArtistsAlbumsPlaylistsAndPaginationWorkEndToEnd` + `LxSearchUiSupportTest` | PASS |
+| 四分类并发与分页（含网易云目录搜索） | `LxUnifiedSearchEngineTest.multiSourceArtistsAlbumsPlaylistsAndPaginationWorkEndToEnd` + `NeteaseCatalogSearchTest` + `LxSearchUiSupportTest` | PASS |
 | 搜索建议多源回退与搜索历史 | `LxUnifiedSearchEngineTest.suggestionsFallBackAcrossPlatformsAndHistoryDeduplicates` + `LxSearchUiSupportTest.suggestionPlatformOrderRespectsPrimaryAndFallbackPool` | PASS |
 
 ### 4.3 验证边界说明
