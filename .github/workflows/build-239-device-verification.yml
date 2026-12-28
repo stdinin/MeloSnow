@@ -23,6 +23,9 @@ jobs:
             upstream/melox/android/app/build.gradle.kts
             upstream/melox/android/gradle/wrapper/gradle-wrapper.properties
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Install isolated Android emulator
         run: |
           sdkmanager "platform-tools" "platforms;android-37.1" "build-tools;37.0.0" "ndk;29.0.14206865" "emulator" "system-images;android-35;google_apis;x86_64"
