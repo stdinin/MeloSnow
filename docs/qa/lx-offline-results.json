@@ -1,0 +1,82 @@
+{
+  "sha256": "8e090a6a712d35f93c59cae316137461970ed1ddf45a121a80cfb68f2b075e45",
+  "bytes": 85122,
+  "initializationDrained": true,
+  "evaluationError": null,
+  "initialized": true,
+  "handler": true,
+  "declared": {
+    "wy": {
+      "actions": [
+        "musicUrl"
+      ],
+      "qualities": [
+        "128k",
+        "320k",
+        "flac"
+      ]
+    },
+    "tx": {
+      "actions": [
+        "musicUrl"
+      ],
+      "qualities": [
+        "128k",
+        "320k",
+        "flac"
+      ]
+    },
+    "kw": {
+      "actions": [
+        "musicUrl"
+      ],
+      "qualities": [
+        "128k",
+        "320k"
+      ]
+    },
+    "kg": {
+      "actions": [
+        "musicUrl"
+      ],
+      "qualities": [
+        "128k",
+        "320k"
+      ]
+    },
+    "mg": {
+      "actions": [
+        "musicUrl"
+      ],
+      "qualities": [
+        "128k",
+        "320k",
+        "flac"
+      ]
+    }
+  },
+  "mockHttpCallbacks": 0,
+  "updateAlerts": 0,
+  "syntheticActions": {
+    "wy": {
+      "outcome": "rejected",
+      "mockHttpCallbacks": 19
+    },
+    "tx": {
+      "outcome": "rejected",
+      "mockHttpCallbacks": 11
+    },
+    "kw": {
+      "outcome": "rejected",
+      "mockHttpCallbacks": 2
+    },
+    "kg": {
+      "outcome": "rejected",
+      "mockHttpCallbacks": 3
+    },
+    "mg": {
+      "outcome": "rejected",
+      "mockHttpCallbacks": 11
+    }
+  }
+}
