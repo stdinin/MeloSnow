@@ -41,7 +41,29 @@ internal data class LibrarySyncOperation(
         else {
             requireNotNull(payload)
             require(payload.toByteArray(Charsets.UTF_8).size <= MAX_PAYLOAD_BYTES)
-            JSONObject(payload)
+            val parsed = JSONObject(payload)
+            requireSafePayload(parsed)
+        }
+    }
+
+    private fun requireSafePayload(value: JSONObject) {
+        val forbidden = setOf("cookie", "cookies", "token", "accesstoken", "refreshtoken",
+            "password", "authorization", "credential", "credentials", "session", "secret",
+            "playbackurl", "previewurl", "lrcurl", "mrcurl", "trcurl", "privatelibraryscope",
+            "playlistwritescope")
+        val keys = value.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            require(key.lowercase().filter(Char::isLetterOrDigit) !in forbidden) {
+                "同步载荷包含禁止的凭据或设备专属字段"
+            }
+            when (val child = value.opt(key)) {
+                is JSONObject -> requireSafePayload(child)
+                is JSONArray -> for (index in 0 until child.length()) {
+                    val item = child.opt(index)
+                    if (item is JSONObject) requireSafePayload(item)
+                }
+            }
         }
     }
 
