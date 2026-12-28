@@ -1,0 +1,10 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -94,6 +94,7 @@
+             MusicSource.Netease -> "wy"
+             else -> return null
+         }
++        if (validateLxTrackIdMapping(track, sourceCode) !is LxTrackIdValidation.Valid) return null
+         val song = buildLxMusicInfo(track, sourceCode, AudioQualityTier.Standard.toLxQuality())
+         val scope = cacheIdentity()
+         for (record in orderLxScriptsForPlayback(LxUserSourceStore.enabled(appContext))) {

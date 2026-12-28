@@ -164,7 +164,10 @@ internal fun validateLxTrackIdMapping(
         "mg" -> {
             val ids = LxMiguCatalog.ids(track.id)
                 ?: return LxTrackIdValidation.Invalid("咪咕歌曲 ID 格式无效：$rawId")
-            LxTrackIdValidation.Valid("mg", ids.first)
+            when (val meta = track.providerMetadata) {
+                is ProviderTrackMetadata.Empty, is ProviderTrackMetadata.Migu -> LxTrackIdValidation.Valid("mg", ids.first)
+                else -> LxTrackIdValidation.Invalid("咪咕曲目携带了其他平台元数据：${meta.javaClass.simpleName}")
+            }
         }
 
         else -> LxTrackIdValidation.Invalid("未知的洛雪平台标识：$normalizedTarget")
