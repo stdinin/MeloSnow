@@ -3,7 +3,11 @@ package com.lladlam.melox.core.provider.qqmusic
 import com.lladlam.melox.core.music.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import com.lladlam.melox.core.network.lxCatalogCall
+import com.lladlam.melox.core.network.distinctLxCatalogEntries
+import com.lladlam.melox.core.network.readBoundedBytes
+import com.lladlam.melox.core.network.LX_SONG_RESPONSE_LIMIT
 import okhttp3.CookieJar
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -16,9 +20,9 @@ import java.util.concurrent.TimeUnit
 /** Public QQ catalog only. Never use the account client or its credential refresh interceptor here. */
 internal class LxQqCatalog(
     private val parseTrack: (JSONObject) -> MusicTrack?,
-    private val send: (JSONObject) -> JSONObject,
+    private val send: suspend (JSONObject) -> JSONObject,
 ) {
-    private fun request(module: String, method: String, params: JSONObject, ct: Int = 24, cv: Int = 4747474): JSONObject {
+    private suspend fun request(module: String, method: String, params: JSONObject, ct: Int = 24, cv: Int = 4747474): JSONObject {
         val comm = JSONObject().put("uin", 0).put("ct", ct).put("cv", cv).put("format", "json")
             .put("inCharset", "utf-8").put("outCharset", "utf-8")
         val req = JSONObject().put("module", module).put("method", method).put("param", params)
@@ -46,7 +50,7 @@ internal class LxQqCatalog(
             (total?.let { page.toLong() * size < it } ?: (list.length() >= size)))
     }
 
-    suspend fun album(album: MusicAlbumSummary, page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+    suspend fun album(album: MusicAlbumSummary, page: Int, size: Int) = withContext(Dispatchers.IO) {
         val id = album.id.value
         require(album.id.source == MusicSource.QQMusic && id.isNotBlank())
         val index = page.coerceAtLeast(1)
@@ -59,7 +63,7 @@ internal class LxQqCatalog(
         MusicAlbumDetail(album, result.items, result.total, result.hasMore)
     }
 
-    suspend fun artist(artist: MusicArtistSummary, page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+    suspend fun artist(artist: MusicArtistSummary, page: Int, size: Int) = withContext(Dispatchers.IO) {
         require(artist.id.source == MusicSource.QQMusic)
         val index = page.coerceAtLeast(1)
         val limit = size.coerceIn(1, 200)
@@ -70,7 +74,7 @@ internal class LxQqCatalog(
         MusicArtistDetail(artist, result.items, result.total, result.hasMore)
     }
 
-    suspend fun playlists(page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+    suspend fun playlists(page: Int, size: Int) = withContext(Dispatchers.IO) {
         val index = page.coerceAtLeast(1)
         val limit = size.coerceIn(1, 30)
         val feed = JSONObject().put("From", (index - 1L) * limit).put("Size", limit)
@@ -81,7 +85,7 @@ internal class LxQqCatalog(
         playlistPage(list, index, limit, data.optLong("FromLimit", -1L).takeIf { it > 0 })
     }
 
-    suspend fun categories(): Map<String, Long> = runInterruptible(Dispatchers.IO) {
+    suspend fun categories(): Map<String, Long> = withContext(Dispatchers.IO) {
         val groups = request("playlist.PlaylistAllCategoriesServer", "get_all_categories",
             JSONObject().put("qq", ""), 20, 1602).getJSONArray("v_group")
         val tags = linkedMapOf<String, Long>()
@@ -99,7 +103,7 @@ internal class LxQqCatalog(
         tags
     }
 
-    suspend fun category(id: Long, page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+    suspend fun category(id: Long, page: Int, size: Int) = withContext(Dispatchers.IO) {
         require(id > 0 && page > 0 && size in 1..50)
         val params = JSONObject().put("titleid", id).put("category_id", id).put("caller", "0")
             .put("size", size).put("page", page - 1).put("use_page", 1)
@@ -128,11 +132,11 @@ internal class LxQqCatalog(
                 ))
             }
         }
-        return MusicPage(rows, index, limit, total, list.length() > 0 &&
+        return MusicPage(rows.distinctLxCatalogEntries(), index, limit, total, list.length() > 0 &&
             (total?.let { index.toLong() * limit < it } ?: (list.length() == limit)))
     }
 
-    suspend fun playlist(row: MusicPlaylistSummary, page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+    suspend fun playlist(row: MusicPlaylistSummary, page: Int, size: Int) = withContext(Dispatchers.IO) {
         require(row.id.sourceId.builtIn == MusicSource.QQMusic && row.id.value.startsWith(TX_PUBLIC))
         require(row.privateLibraryScope == null && row.privateCollectionId == null &&
             row.playlistWriteScope == null && row.isEditable != true)
@@ -151,7 +155,7 @@ internal class LxQqCatalog(
     }
 
     suspend fun <T : Any> search(query: String, page: Int, size: Int, type: Int, parse: (JSONObject) -> T?) =
-        runInterruptible(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             val keys = when (type) {
                 1 -> listOf("singer", "item_singer")
                 2 -> listOf("album", "item_album")
@@ -160,7 +164,7 @@ internal class LxQqCatalog(
             }
             val index = page.coerceAtLeast(1)
             val limit = size.coerceIn(1, 50)
-            if (query.isBlank()) return@runInterruptible MusicPage<T>(emptyList(), index, limit, 0L)
+            if (query.isBlank()) return@withContext MusicPage<T>(emptyList(), index, limit, 0L)
             val params = JSONObject().put("query", query.trim()).put("search_type", type)
                 .put("num_per_page", limit).put("page_num", index).put("highlight", 0)
                 .put("remoteplace", "txt.newclient.top")
@@ -171,12 +175,12 @@ internal class LxQqCatalog(
                 ?: throw IOException("QQ 音乐分类搜索缺少结果列表")
             val rows = (0 until list.length()).mapNotNull { list.optJSONObject(it)?.let(parse) }
             val total = data.optJSONObject("meta")?.optLong("sum", -1L)?.takeIf { it >= 0 }
-            MusicPage(rows, index, limit, total, list.length() > 0 &&
+            MusicPage(rows.distinctLxCatalogEntries(), index, limit, total, list.length() > 0 &&
                 (total?.let { index.toLong() * limit < it } ?: (list.length() == limit)))
         }
 
     suspend fun charts(page: Int, size: Int, parse: (JSONObject, Int) -> List<MusicRankingSummary>) =
-        runInterruptible(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             val data = request("music.musicToplist.Toplist", "GetAll", JSONObject())
             if (!data.has("group")) throw IOException("QQ 音乐缺少榜单分组")
             val all = parse(data, Int.MAX_VALUE).distinctBy { it.id }
@@ -186,7 +190,7 @@ internal class LxQqCatalog(
             MusicPage(all.drop(from).take(limit), index, limit, all.size.toLong())
         }
 
-    suspend fun chart(row: MusicRankingSummary, page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+    suspend fun chart(row: MusicRankingSummary, page: Int, size: Int) = withContext(Dispatchers.IO) {
         require(row.id.sourceId.builtIn == MusicSource.QQMusic)
         val top = requireNotNull(row.id.value.toLongOrNull()?.takeIf { it > 0 })
         val index = page.coerceAtLeast(1)
@@ -207,7 +211,7 @@ internal class LxQqCatalog(
         parseCharts: (JSONObject, Int) -> List<MusicRankingSummary>) = kotlinx.coroutines.coroutineScope {
         val lists = async { section(playlistLimit) { playlists(1, it).items } }
         val tracks = async { section(songLimit) { limit ->
-            runInterruptible(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 val data = request("newsong.NewSongServer", "get_new_song_info", JSONObject().put("type", 5))
                 songs(data, 1, limit, if (data.has("songlist")) "songlist" else "songs").items.take(limit)
             }
@@ -234,15 +238,15 @@ internal class LxQqCatalog(
 internal fun qqGuestClient(client: OkHttpClient) = client.newBuilder()
     .cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false).callTimeout(12, TimeUnit.SECONDS).build()
 
-internal fun qqPublicTransport(client: OkHttpClient): (JSONObject) -> JSONObject {
+internal fun qqPublicTransport(client: OkHttpClient): suspend (JSONObject) -> JSONObject {
     val http = qqGuestClient(client)
     return { payload ->
         val request = Request.Builder().url("https://u.y.qq.com/cgi-bin/musicu.fcg")
             .header("Referer", "https://y.qq.com/")
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        http.newCall(request).execute().use {
+        lxCatalogCall(http, request) {
             if (!it.isSuccessful) throw IOException("QQ 音乐目录 HTTP ${it.code}")
-            JSONObject(it.body.string())
+            JSONObject(it.body.byteStream().readBoundedBytes(LX_SONG_RESPONSE_LIMIT).toString(Charsets.UTF_8))
         }
     }
 }

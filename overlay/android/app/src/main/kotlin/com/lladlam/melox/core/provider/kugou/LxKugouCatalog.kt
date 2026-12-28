@@ -3,7 +3,10 @@ package com.lladlam.melox.core.provider.kugou
 import com.lladlam.melox.core.music.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import com.lladlam.melox.core.network.lxCatalogCall
+import com.lladlam.melox.core.network.readBoundedBytes
+import com.lladlam.melox.core.network.LX_SONG_RESPONSE_LIMIT
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -17,15 +20,14 @@ import java.util.concurrent.TimeUnit
 internal class LxKugouCatalog(client: OkHttpClient, private val parse: (JSONObject) -> MusicTrack?) {
     private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false).callTimeout(12, TimeUnit.SECONDS).build()
 
-    private suspend fun read(url: HttpUrl, nested: Boolean = true): JSONObject = runInterruptible(Dispatchers.IO) {
-        http.newCall(Request.Builder().url(url).build()).execute().use { response ->
+    private suspend fun read(url: HttpUrl, nested: Boolean = true): JSONObject =
+        lxCatalogCall(http, Request.Builder().url(url).build()) { response ->
             if (!response.isSuccessful) throw IOException("LX kg HTTP " + response.code)
-            val body = JSONObject(response.body.string())
+            val body = JSONObject(response.body.byteStream().readBoundedBytes(LX_SONG_RESPONSE_LIMIT).toString(Charsets.UTF_8))
             if (body.optInt("errcode", 0) != 0 || body.optInt("status", 1) != 1)
                 throw IOException("LX kg 目录请求失败")
             if (nested) body.getJSONObject("data") else body
         }
-    }
 
     private val specialEndpoint = "https://www2.kugou.kugou.com/yueku/v9/special/getSpecial"
 
@@ -119,13 +121,13 @@ internal class LxKugouCatalog(client: OkHttpClient, private val parse: (JSONObje
             (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)))
     }
 
-    suspend fun playlist(row: MusicPlaylistSummary, page: Int, size: Int) = runInterruptible(Dispatchers.IO) {
+    suspend fun playlist(row: MusicPlaylistSummary, page: Int, size: Int) = withContext(Dispatchers.IO) {
         require(page > 0 && size in 1..200)
         val id = kgPublicId(row)
         val url = "https://www2.kugou.kugou.com/yueku/v9/special/single/$id-5-9999.html"
-        http.newCall(Request.Builder().url(url).build()).execute().use { response ->
+        lxCatalogCall(http, Request.Builder().url(url).build()) { response ->
             if (!response.isSuccessful) throw IOException("LX kg HTTP " + response.code)
-            val rows = kgSpecialRows(response.body.string())
+            val rows = kgSpecialRows(response.body.byteStream().readBoundedBytes(LX_SONG_RESPONSE_LIMIT).toString(Charsets.UTF_8))
             val start = ((page - 1L) * size).coerceAtMost(rows.length().toLong()).toInt()
             val end = minOf(start + size, rows.length())
             val tracks = (start until end).mapNotNull { index ->

@@ -1,9 +1,9 @@
 package com.lladlam.melox.core.provider.kuwo
 
 import com.lladlam.melox.core.music.model.*
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.runInterruptible
+import com.lladlam.melox.core.network.lxCatalogCall
+import com.lladlam.melox.core.network.distinctLxCatalogEntries
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -17,12 +17,11 @@ import java.util.concurrent.TimeUnit
 internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObject) -> MusicTrack?) {
     private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false).callTimeout(12, TimeUnit.SECONDS).build()
 
-    private suspend fun raw(url: HttpUrl): String = runInterruptible(Dispatchers.IO) {
-        http.newCall(Request.Builder().url(url).build()).execute().use {
+    private suspend fun raw(url: HttpUrl): String =
+        lxCatalogCall(http, Request.Builder().url(url).build()) {
             if (!it.isSuccessful) throw IOException("LX kw HTTP " + it.code)
             kwDecodePayload(it.body)
         }
-    }
 
     private suspend fun read(url: HttpUrl) = JSONObject(raw(url))
 
@@ -199,7 +198,7 @@ internal fun kwPlaylistPage(rows: org.json.JSONArray, page: Int, size: Int, coun
             ))
         }
     }
-    return MusicPage(items, page, size, total, rows.length() > 0 &&
+    return MusicPage(items.distinctLxCatalogEntries(), page, size, total, rows.length() > 0 &&
         (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)))
 }
 
@@ -207,7 +206,7 @@ internal fun <T : Any> kwResults(data: JSONObject, page: Int, size: Int, parse: 
     val rows = kwSearchRows(data)
     val items = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.let(parse) }
     val total = data.optLong("TOTAL", -1L).takeIf { it >= 0L }
-    return MusicPage(items, page, size, total, rows.length() > 0 &&
+    return MusicPage(items.distinctLxCatalogEntries(), page, size, total, rows.length() > 0 &&
         (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)))
 }
 

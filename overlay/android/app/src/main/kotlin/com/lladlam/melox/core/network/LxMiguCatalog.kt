@@ -2,7 +2,13 @@ package com.lladlam.melox.core.network
 
 import com.lladlam.melox.core.music.model.*
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -57,7 +63,7 @@ internal object LxMiguCatalog {
         cleanText(key)?.takeIf { it.length <= 4096 && it.none(Char::isISOControl) }
     private val http by lazy {
         OkHttpClient.Builder().cookieJar(okhttp3.CookieJar.NO_COOKIES)
-            .followRedirects(false).callTimeout(10, TimeUnit.SECONDS).build()
+            .followRedirects(false).followSslRedirects(false).callTimeout(10, TimeUnit.SECONDS).build()
     }
 
     fun keyword(raw: String): String? {
@@ -80,10 +86,14 @@ internal object LxMiguCatalog {
         return keys[0] to keys[1]
     }
 
-    suspend fun search(query: String, page: Int, size: Int): MusicPage<MusicTrack> {
+    suspend fun search(query: String, page: Int, size: Int): MusicPage<MusicTrack> =
+        search(query, page, size, http)
+
+    // Separate overload for isolated transport tests; production uses the anonymous client above.
+    internal suspend fun search(query: String, page: Int, size: Int, client: OkHttpClient): MusicPage<MusicTrack> {
         require(page > 0 && size in 1..50)
         if (query.isBlank()) return MusicPage(emptyList(), page, size, 0)
-        return runInterruptible(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             val url = "https://jadeite.migu.cn/music_search/v3/search/searchAll?isCorrect=0&isCopyright=1&sort=0&sid=USS".toHttpUrl()
                 .newBuilder().addQueryParameter("text", query).addQueryParameter("pageNo", page.toString())
                 .addQueryParameter("pageSize", size.toString())
@@ -96,12 +106,34 @@ internal object LxMiguCatalog {
             val request = Request.Builder().url(url).header("uiVersion", "A_music_3.6.1")
                 .header("deviceId", device).header("timestamp", timestamp).header("sign", sign)
                 .header("channel", "0146921").header("User-Agent", "Mozilla/5.0 (Linux; Android 11)").build()
-            http.newCall(request).execute().use {
-                if (!it.isSuccessful) throw IOException("咪咕搜索 HTTP " + it.code)
-                parse(JSONObject(it.body.string()), page, size)
-            }
+            parse(executeSearch(client, request), page, size)
         }
     }
+
+    // As in LxSongSearch, an interrupted worker alone cannot guarantee that OkHttp stops.
+    private suspend fun executeSearch(client: OkHttpClient, request: Request): JSONObject =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val result = response.use {
+                            if (!cont.isActive) return
+                            if (!it.isSuccessful) throw IOException("咪咕搜索 HTTP " + it.code)
+                            JSONObject(it.body.byteStream().readBoundedBytes(LX_SONG_RESPONSE_LIMIT).toString(Charsets.UTF_8))
+                        }
+                        if (cont.isActive) cont.resume(result)
+                    } catch (error: Exception) {
+                        if (cont.isActive) cont.resumeWithException(error)
+                    }
+                }
+            })
+        }
 
     fun parse(root: JSONObject, page: Int, size: Int): MusicPage<MusicTrack> {
         if (root.optString("code") != "000000") throw IOException("咪咕搜索未返回有效结果")

@@ -142,4 +142,15 @@ class LxQqCatalogTest {
         assertEquals(song.isrc, MeloXTrackJson.decode(MeloXTrackJson.encode(song))?.isrc)
         assertNull(parser.parseTrack(JSONObject("""{"mid":"b","isrc":"invalid"}"""))?.isrc)
     }
+    @Test fun duplicatePublicDiscoveryEntriesDoNotChangePageWidthOrFirstMatch() = runBlocking {
+        val client = catalog("""{"body":{"item_singer":[{"mid":"m","name":"first"},{"mid":"m","name":"duplicate"}]}}""") {}
+        val artists = client.search("a", 1, 2, 1, parser::parseArtist)
+        assertEquals(1, artists.items.size)
+        assertEquals("m", artists.items.single().id.value)
+        assertTrue(artists.hasMore)
+        val lists = catalog("""{"FeedRsp":{"List":[{"Playlist":{"basic":{"tid":123,"title":"first"}}},{"Playlist":{"basic":{"tid":123,"title":"duplicate"}}}]}}""") {}
+            .playlists(1, 2)
+        assertEquals(listOf("first"), lists.items.map { it.title })
+        assertTrue(lists.hasMore)
+    }
 }
