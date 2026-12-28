@@ -108,6 +108,16 @@ class LxTipSearchTest {
         val txId = SourceId.fromBuiltIn(MusicSource.QQMusic)
         val kgId = SourceId.fromBuiltIn(MusicSource.Kugou)
 
+        val mgId = SourceId.MiguPublicSearch
+        assertEquals(
+            LxTipSearchTarget("mg", "测试", "", true),
+            lxTipSearchTarget(MusicSource.Netease, null, MeloXSearchKind.Songs, "测试", true, setOf(mgId)),
+        )
+        assertEquals(
+            LxTipSearchTarget("wy", "测试", "", true),
+            lxTipSearchTarget(MusicSource.Netease, null, MeloXSearchKind.Songs, "测试", true, setOf(wyId, mgId)),
+        )
+
         assertEquals(
             LxTipSearchTarget("wy", "晴天", "", true),
             lxTipSearchTarget(MusicSource.Netease, null, MeloXSearchKind.Songs, " 晴天 ", false, emptySet()),

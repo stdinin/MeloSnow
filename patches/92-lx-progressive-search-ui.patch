@@ -1,0 +1,128 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -552,7 +552,7 @@
+             searchSuggestions = emptyList()
+             return@LaunchedEffect
+         }
+-        delay(200)
++        delay(lxTipSearchDebounceMs(keyword))
+         searchCatch("搜索失败") {
+             val lxItems = tipTarget?.let { t ->
+                 val platforms = lxSuggestionPlatformOrder(
+@@ -577,27 +577,39 @@
+             }
+             .onFailure { searchSuggestions = emptyList() }
+     }
+-    // 输入即搜索（LX 风格实时防抖预览，输入新字符自动取消上一轮请求，不干扰提交态结果与历史）。
++    // 输入即搜索（LX 风格自适应防抖 + 首批平台优先展示，支持咪咕前缀与多平台精确范围，不干扰提交态结果与历史）。
+     LaunchedEffect(query, searchActive, source, selectedPlugin, unifiedEnabled, unifiedSources, pluginGeneration) {
+         val rawKeyword = query.trim()
+-        val keyword = lxSearchQuery(rawKeyword, MeloXSearchKind.Songs, customPlugin = selectedPlugin != null)
+-        if (!searchActive || selectedPlugin != null || keyword.isBlank() ||
+-            LxMiguCatalog.keyword(rawKeyword) != null || parseSongLink(rawKeyword) != null
+-        ) {
++        val liveTarget = if (!searchActive || selectedPlugin != null || parseSongLink(rawKeyword) != null) {
++            null
++        } else {
++            lxLiveSearchTarget(rawKeyword, source, unifiedEnabled, unifiedSources)
++        }
++        if (liveTarget == null) {
+             livePreviewSongs = emptyList()
+             livePreviewLoading = false
+             return@LaunchedEffect
+         }
+         livePreviewLoading = true
+-        delay(LX_LIVE_SEARCH_DEBOUNCE_MS)
+-        val liveSources = lxLiveSearchSources(source, unifiedEnabled, unifiedSources)
++        delay(lxAdaptiveLiveSearchDebounceMs(liveTarget.query))
+         searchCatch("实时搜索失败") {
+             withContext(Dispatchers.IO) {
+                 lxUnifiedEngine.searchSongs(
+-                    query = keyword,
+-                    sources = liveSources,
++                    query = liveTarget.query,
++                    sources = liveTarget.sources,
+                     page = 1,
+                     pageSizePerProvider = 10,
++                    onPartial = { partial ->
++                        if (partial.items.isNotEmpty()) {
++                            val partialTracks = partial.items.map { it.track }.take(12)
++                            withContext(Dispatchers.Main.immediate) {
++                                if (query.trim() == rawKeyword && searchActive) {
++                                    livePreviewSongs = partialTracks
++                                    livePreviewLoading = false
++                                }
++                            }
++                        }
++                    },
+                 ).items.map { it.track }.take(12)
+             }
+         }.onSuccess { tracks ->
+@@ -815,6 +827,16 @@
+                                 page = providerSearchPage,
+                                 pageSizePerProvider = 25,
+                                 previous = lxUnifiedPagination,
++                                onPartial = { partial ->
++                                    withContext(Dispatchers.Main.immediate) {
++                                        if (partial.items.isNotEmpty()) {
++                                            providerSongs = partial.items.map { it.track }
++                                            providerSearchHasMore = partial.hasMore
++                                            loading = false
++                                        }
++                                        unifiedFailures = lxProgressiveSearchStatus(partial.failures, partial.pendingSources)
++                                    }
++                                },
+                             )
+                         }
+                     }.onSuccess { result ->
+@@ -869,6 +891,16 @@
+                                 page = providerSearchPage,
+                                 pageSizePerProvider = 20,
+                                 previous = lxUnifiedPagination,
++                                onPartial = { partial ->
++                                    withContext(Dispatchers.Main.immediate) {
++                                        if (partial.items.isNotEmpty()) {
++                                            providerPlaylists = partial.items.map { it.raw }
++                                            providerSearchHasMore = partial.hasMore
++                                            loading = false
++                                        }
++                                        unifiedFailures = lxProgressiveSearchStatus(partial.failures, partial.pendingSources)
++                                    }
++                                },
+                             )
+                         }
+                     }.onSuccess { result ->
+@@ -905,6 +937,16 @@
+                                 page = providerSearchPage,
+                                 pageSizePerProvider = 20,
+                                 previous = lxUnifiedPagination,
++                                onPartial = { partial ->
++                                    withContext(Dispatchers.Main.immediate) {
++                                        if (partial.items.isNotEmpty()) {
++                                            providerAlbums = partial.items.map { it.raw }
++                                            providerSearchHasMore = partial.hasMore
++                                            loading = false
++                                        }
++                                        unifiedFailures = lxProgressiveSearchStatus(partial.failures, partial.pendingSources)
++                                    }
++                                },
+                             )
+                         }
+                     }.onSuccess { result ->
+@@ -941,6 +983,16 @@
+                                 page = providerSearchPage,
+                                 pageSizePerProvider = 20,
+                                 previous = lxUnifiedPagination,
++                                onPartial = { partial ->
++                                    withContext(Dispatchers.Main.immediate) {
++                                        if (partial.items.isNotEmpty()) {
++                                            providerArtists = partial.items.map { it.raw }
++                                            providerSearchHasMore = partial.hasMore
++                                            loading = false
++                                        }
++                                        unifiedFailures = lxProgressiveSearchStatus(partial.failures, partial.pendingSources)
++                                    }
++                                },
+                             )
+                         }
+                     }.onSuccess { result ->

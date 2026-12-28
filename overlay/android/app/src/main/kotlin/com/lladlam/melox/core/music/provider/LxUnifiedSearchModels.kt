@@ -230,7 +230,18 @@ class LxUnifiedPagination internal constructor(
     internal val pageSize: Int,
     internal val generation: Long,
     internal val exhaustedAt: Map<SourceId, Int>,
-)
+    internal val seenItemKeysByPage: Map<Int, Set<String>> = emptyMap(),
+) {
+    /** Keys already emitted on pages strictly earlier than [page], avoiding cross-page duplicates while keeping back-navigation intact. */
+    internal fun seenKeysBefore(page: Int): Set<String> {
+        if (page <= 1 || seenItemKeysByPage.isEmpty()) return emptySet()
+        val acc = HashSet<String>()
+        seenItemKeysByPage.forEach { (p, keys) ->
+            if (p < page) acc.addAll(keys)
+        }
+        return acc
+    }
+}
 
 data class LxUnifiedPageResult<T>(
     val type: LxUnifiedSearchType,
@@ -241,9 +252,11 @@ data class LxUnifiedPageResult<T>(
     val pages: Map<SourceId, MusicPage<*>> = emptyMap(),
     val hasMore: Boolean = false,
     val pagination: LxUnifiedPagination? = null,
+    val pendingSources: Set<SourceId> = emptySet(),
+    val isPartial: Boolean = false,
 ) {
     val allSourcesFailed: Boolean
-        get() = items.isEmpty() && pages.isEmpty() && failures.isNotEmpty()
+        get() = !isPartial && items.isEmpty() && pages.isEmpty() && failures.isNotEmpty()
 }
 
 internal fun lxPlatformCodeOf(sourceId: SourceId): String? {
@@ -271,7 +284,7 @@ private fun normalizedArtistSignature(track: MusicTrack): String =
 
 /**
  * Deduplicates and ranks unified song results while keeping same-title different-version
- * tracks (e.g. Original vs Live vs DJ vs Remix vs Instrumental) distinct.
+ * tracks (Original / Live / DJ / Remix / Instrumental / Acoustic / Cover / SpeedUp / Demo) distinct.
  */
 internal fun lxDeduplicateAndRankSongs(
     keyword: String,
@@ -279,24 +292,33 @@ internal fun lxDeduplicateAndRankSongs(
     mode: LxUnifiedDeduplicationMode = LxUnifiedDeduplicationMode.PreservePerSource,
 ): List<LxUnifiedSongItem> {
     if (tracks.isEmpty()) return emptyList()
-    // Step 1: Remove exact (sourceId, id) duplicates and rank with LX similarity ordering.
-    val ranked = lxSearchOrder(keyword, tracks)
+    // Step 1: Remove exact (sourceId, id) duplicates and rank with multi-signal relevance ordering.
+    val ranked = lxRelevanceOrder(keyword, tracks)
 
-    // Step 2: Version-aware deduplication.
+    // Step 2: Version-aware deduplication across all 9 search version classes.
     val kept = mutableListOf<MutableSongGroup>()
     for (track in ranked) {
-        val identity = lxTitleIdentity(track.title)
+        val detail = lxSearchVersionDetail(track.title)
         val artists = normalizedArtistSignature(track)
         val isrc = lxRecordingCode(track.isrc)
         val match = kept.firstOrNull { group ->
-            isDuplicateRecording(group, track, identity.baseTitle, identity.version, identity.versionLabel, artists, isrc, mode)
+            isDuplicateRecording(
+                group = group,
+                candidate = track,
+                baseTitle = detail.baseTitle,
+                versionKind = detail.versionKind,
+                versionLabel = detail.versionLabel,
+                artistSignature = artists,
+                isrc = isrc,
+                mode = mode,
+            )
         }
         if (match == null) {
             kept += MutableSongGroup(
                 primary = track,
-                baseTitle = identity.baseTitle,
-                version = identity.version,
-                versionLabel = identity.versionLabel,
+                baseTitle = detail.baseTitle,
+                versionKind = detail.versionKind,
+                versionLabel = detail.versionLabel,
                 artistSignature = artists,
                 isrc = isrc,
             )
@@ -310,7 +332,7 @@ internal fun lxDeduplicateAndRankSongs(
 private class MutableSongGroup(
     val primary: MusicTrack,
     val baseTitle: String,
-    val version: LxTitleVersion,
+    val versionKind: LxSearchVersionKind,
     val versionLabel: String,
     val artistSignature: String,
     val isrc: String?,
@@ -321,18 +343,19 @@ private fun isDuplicateRecording(
     group: MutableSongGroup,
     candidate: MusicTrack,
     baseTitle: String,
-    version: LxTitleVersion,
+    versionKind: LxSearchVersionKind,
     versionLabel: String,
     artistSignature: String,
     isrc: String?,
     mode: LxUnifiedDeduplicationMode,
 ): Boolean {
-    // Never merge tracks with different version semantics (Original vs Live vs DJ vs Remix vs Instrumental).
-    if (group.version != version) return false
+    // Never merge tracks with different version semantics (Original / Live / DJ / Remix / Instrumental / Acoustic / Cover / SpeedUp / Demo).
+    if (group.versionKind != versionKind) return false
     // Distinct sub-version labels (e.g. different remixers or live venues) remain separate.
-    if (group.version != LxTitleVersion.Original && group.versionLabel != versionLabel) return false
+    if (group.versionKind != LxSearchVersionKind.Original && group.versionLabel != versionLabel) return false
     // Conflicting recording codes always indicate distinct recordings.
-    if (group.isrc != null && isrc != null && group.isrc != isrc) return false
+    if (isrc != null && (group.isrc?.let { it != isrc } == true ||
+        group.alternates.any { lxRecordingCode(it.isrc)?.let { code -> code != isrc } == true })) return false
     if (group.baseTitle.isBlank() || group.baseTitle != baseTitle) return false
     if (group.artistSignature.isBlank() || group.artistSignature != artistSignature) return false
 
@@ -345,5 +368,20 @@ private fun isDuplicateRecording(
     val d2 = candidate.durationMs?.takeIf { it > 0L }
     if (d1 != null && d2 != null && kotlin.math.abs(d1 - d2) > 4_000L) return false
 
-    return true
+    // An exact recording code is stronger evidence than release metadata.
+    if (isrc != null && group.isrc == isrc) return true
+
+    // Without that evidence keep uncertain recordings visible rather than hide
+    // a different edit, re-recording, or live take with the same visible title.
+    if (d1 == null || d2 == null) return false
+    val firstAlbum = group.primary.album ?: return false
+    val secondAlbum = candidate.album ?: return false
+    val firstId = firstAlbum.id
+    val secondId = secondAlbum.id
+    if (firstId != null && secondId != null && firstId.sourceId == secondId.sourceId) {
+        return firstId == secondId
+    }
+    val firstName = normalizeDedupText(firstAlbum.name)
+    val secondName = normalizeDedupText(secondAlbum.name)
+    return firstName.isNotBlank() && firstName != "未知专辑" && firstName == secondName
 }

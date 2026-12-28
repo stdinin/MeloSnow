@@ -1,0 +1,447 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/model/SourceId.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/model/SourceId.kt
+@@ -9,9 +9,12 @@
+ value class SourceId private constructor(val value: String) {
+     val builtIn: MusicSource?
+         get() = MusicSource.entries.firstOrNull { it.storageValue == value }
+-    val displayName: String get() = builtIn?.displayName ?: value.removePrefix("plugin:")
++    val displayName: String get() = if (this == MiguPublicSearch) "咪咕音乐"
++        else builtIn?.displayName ?: value.removePrefix("plugin:")
+ 
+     companion object {
++        /** Public catalog-only identity: not a native account or a plugin. */
++        val MiguPublicSearch = SourceId("migu")
+         private val builtInNamespace = Regex("[a-z][a-z0-9_]{0,63}")
+         private val pluginNamespace = Regex("plugin:[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.[a-z0-9]+(?:-[a-z0-9]+)*)+")
+ 
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/MusicProviderSelectionStore.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/MusicProviderSelectionStore.kt
+@@ -4,6 +4,7 @@
+ import android.content.SharedPreferences
+ import com.lladlam.melox.core.music.model.MusicSource
+ import com.lladlam.melox.core.music.model.SourceId
++import kotlinx.coroutines.flow.update
+ 
+ /**
+  * Provider selection is local-only. Cross-provider aggregation is deliberately
+@@ -14,6 +15,9 @@
+ object MusicProviderSelectionStore {
+     private val selectionRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+     val changes: kotlinx.coroutines.flow.StateFlow<Long> = selectionRevision
++    private val searchRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
++    val unifiedSearchChanges: kotlinx.coroutines.flow.StateFlow<Long> = searchRevision
++    private fun notifyUnifiedSearchChanged() { searchRevision.update { it + 1 } }
+     private const val PreferencesName = "melox_music_providers"
+     private const val KeySelectedSource = "selected_source"
+     private const val KeySelectedSourceId = "selected_source_id"
+@@ -40,8 +44,15 @@
+     }
+     fun unifiedSourceIds(context: Context): Set<SourceId> = unified(context).sourceIds()
+ 
++    /** Separate public search-only sources from the account/collection whitelist. */
++    fun unifiedSearchSourceIds(context: Context): Set<SourceId> = unified(context).searchSourceIds()
++
++    fun setUnifiedMiguSearchEnabled(context: Context, enabled: Boolean): Set<SourceId> =
++        unified(context).setMiguSearchEnabled(enabled).also { notifyUnifiedSearchChanged() }
++
+     fun setUnifiedPluginEnabled(context: Context, source: SourceId, enabled: Boolean) {
+         unified(context).setPluginEnabled(source, enabled)
++        notifyUnifiedSearchChanged()
+     }
+ 
+     /** Keep optional providers visible so their setup/login screen is reachable. */
+@@ -73,7 +84,10 @@
+ 
+     fun unifiedEnabled(context: Context): Boolean = unified(context).enabled()
+ 
+-    fun setUnifiedEnabled(context: Context, enabled: Boolean) = unified(context).setEnabled(enabled)
++    fun setUnifiedEnabled(context: Context, enabled: Boolean) {
++        unified(context).setEnabled(enabled)
++        notifyUnifiedSearchChanged()
++    }
+ 
+     fun automaticFallbackEnabled(context: Context): Boolean = unified(context).automaticFallbackEnabled()
+ 
+@@ -84,9 +98,12 @@
+     fun unifiedSources(context: Context): Set<MusicSource> =
+         unifiedSourceIds(context).mapNotNullTo(linkedSetOf()) { it.builtIn }
+ 
+-    fun setUnifiedSources(context: Context, sources: Set<MusicSource>) =
++    fun setUnifiedSources(context: Context, sources: Set<MusicSource>) {
+         unified(context).setNativeSources(sources)
++        notifyUnifiedSearchChanged()
++    }
+ 
+     fun setUnifiedSourceEnabled(context: Context, source: MusicSource, enabled: Boolean): Set<MusicSource> =
+         unified(context).setNativeEnabled(source, enabled).mapNotNullTo(linkedSetOf()) { it.builtIn }
++            .also { notifyUnifiedSearchChanged() }
+ }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/UnifiedSourcePreferences.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/UnifiedSourcePreferences.kt
+@@ -15,6 +15,7 @@
+         const val Fallback = "automatic_source_fallback"
+         const val Natives = "unified_sources"
+         const val Plugins = "unified_plugin_sources"
++        const val MiguSearch = "unified_migu_public_search"
+         val lock = Any()
+     }
+ 
+@@ -24,7 +25,7 @@
+     fun setEnabled(on: Boolean) = synchronized(lock) {
+         val edit = prefs.edit().putBoolean(Enabled, on)
+         // Don't override an existing explicit list (including a plugin-only legacy list).
+-        if (on && storedIds().isEmpty()) writeIds(edit, normalize(emptySet()))
++        if (on && storedIds().isEmpty() && !miguSearchEnabled()) writeIds(edit, normalize(emptySet()))
+         if (!on) edit.putBoolean(Fallback, false)
+         edit.apply()
+     }
+@@ -36,10 +37,34 @@
+     private fun normalize(ids: Set<SourceId>): Set<SourceId> = ids.ifEmpty {
+         val current = selected()
+         // A hidden built-in continues to follow the legacy picker default; a custom ID never does.
+-        setOf(if (current.builtIn?.catalogPolicy?.visibleInPicker == false) SourceId.fromBuiltIn(MusicSource.Netease) else current)
++        setOf(if (current == SourceId.MiguPublicSearch || current.builtIn?.catalogPolicy?.visibleInPicker == false)
++            SourceId.fromBuiltIn(MusicSource.Netease) else current)
+     }
+ 
++    /** Existing library/recommendation/account consumers never see a public search-only ID. */
+     fun sourceIds(): Set<SourceId> = synchronized(lock) { normalize(storedIds()) }
++
++    private fun miguSearchEnabled(): Boolean = prefs.getBoolean(MiguSearch, false)
++
++    /** Search and its selector share this exact opt-in whitelist. */
++    fun searchSourceIds(): Set<SourceId> = synchronized(lock) {
++        val ids = storedIds()
++        if (miguSearchEnabled()) ids + SourceId.MiguPublicSearch else normalize(ids)
++    }
++
++    fun setMiguSearchEnabled(on: Boolean): Set<SourceId> = synchronized(lock) {
++        val previous = miguSearchEnabled()
++        val ids = storedIds()
++        val edit = prefs.edit().putBoolean(MiguSearch, on)
++        // On first opt-in pin the existing visible/default choice. On opt-out
++        // restore legacy normalization only if no other source remains.
++        if (ids.isEmpty() && (!on || !previous)) writeIds(edit, normalize(ids))
++        edit.apply()
++        searchSourceIds()
++    }
++
++    private fun editableIds(): Set<SourceId> =
++        if (miguSearchEnabled()) storedIds() else normalize(storedIds())
+ 
+     private fun storedIds(): Set<SourceId> {
+         val ids = linkedSetOf<SourceId>()
+@@ -47,7 +72,7 @@
+             SourceId.parse(raw)?.takeIf { it.builtIn?.catalogPolicy?.visibleInPicker == true }?.let(ids::add)
+         }
+         for (raw in prefs.getStringSet(Plugins, null).orEmpty()) {
+-            SourceId.parse(raw)?.takeIf { it.builtIn == null }?.let(ids::add)
++            SourceId.parse(raw)?.takeIf { it.builtIn == null && it != SourceId.MiguPublicSearch }?.let(ids::add)
+         }
+         return ids
+     }
+@@ -57,7 +82,7 @@
+             .putStringSet(Plugins, ids.filter { it.builtIn == null }.mapTo(linkedSetOf()) { it.value })
+     }
+ 
+-    private fun save(ids: Set<SourceId>): Set<SourceId> = normalize(ids).also {
++    private fun save(ids: Set<SourceId>): Set<SourceId> = (if (miguSearchEnabled()) ids else normalize(ids)).also {
+         val edit = prefs.edit()
+         writeIds(edit, it)
+         edit.apply()
+@@ -65,23 +90,23 @@
+ 
+     fun setNativeSources(sources: Set<MusicSource>) {
+         synchronized(lock) {
+-            val ids = sourceIds().filterTo(linkedSetOf()) { it.builtIn == null }
++            val ids = editableIds().filterTo(linkedSetOf()) { it.builtIn == null }
+             sources.filter { it.catalogPolicy.visibleInPicker }.mapTo(ids, SourceId::fromBuiltIn)
+             save(ids)
+         }
+     }
+ 
+     fun setNativeEnabled(source: MusicSource, on: Boolean): Set<SourceId> = synchronized(lock) {
+-        val ids = sourceIds().toMutableSet()
++        val ids = editableIds().toMutableSet()
+         val id = SourceId.fromBuiltIn(source)
+         if (on && source.catalogPolicy.visibleInPicker) ids.add(id) else ids.remove(id)
+         save(ids)
+     }
+ 
+     fun setPluginEnabled(source: SourceId, on: Boolean) {
+-        require(source.builtIn == null)
++        require(source.builtIn == null && source != SourceId.MiguPublicSearch)
+         synchronized(lock) {
+-            val ids = sourceIds().toMutableSet()
++            val ids = editableIds().toMutableSet()
+             if (on) {
+                 require(source in ids || ids.count { it.builtIn == null } < 32)
+                 ids.add(source)
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderServicesScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderServicesScreen.kt
+@@ -139,8 +139,9 @@
+     var showYouTubeLogin by remember(currentSource) { mutableStateOf(false) }
+     var loginRevision by remember(currentSource) { mutableStateOf(0) }
+     var pendingAction by remember { mutableStateOf<Pair<MusicSource, ServicesAccountAction>?>(null) }
+-    var unifiedEnabled by remember { mutableStateOf(MusicProviderSelectionStore.unifiedEnabled(context)) }
+-    var unifiedIds by remember(selectedId) { mutableStateOf(MusicProviderSelectionStore.unifiedSourceIds(context)) }
++    val unifiedSearchRevision by MusicProviderSelectionStore.unifiedSearchChanges.collectAsState()
++    var unifiedEnabled by remember(unifiedSearchRevision) { mutableStateOf(MusicProviderSelectionStore.unifiedEnabled(context)) }
++    var unifiedIds by remember(selectedId, unifiedSearchRevision) { mutableStateOf(MusicProviderSelectionStore.unifiedSearchSourceIds(context)) }
+     var thirdPartySourcesEnabled by remember { mutableStateOf(ThirdPartyMusicSourceConsentStore.enabled(context)) }
+     var membershipFallbackOnly by remember { mutableStateOf(ThirdPartyMusicSourceConsentStore.membershipFallbackOnly(context)) }
+     var showThirdPartySourceConsent by remember { mutableStateOf(false) }
+@@ -595,7 +596,7 @@
+                         onCheckedChange = {
+                             unifiedEnabled = it
+                             MusicProviderSelectionStore.setUnifiedEnabled(context, it)
+-                            unifiedIds = MusicProviderSelectionStore.unifiedSourceIds(context)
++                            unifiedIds = MusicProviderSelectionStore.unifiedSearchSourceIds(context)
+                         },
+                     )
+                 },
+@@ -613,10 +614,21 @@
+                             MusicProviderSelectionStore.setUnifiedSourceEnabled(
+                                 context, source, SourceId.fromBuiltIn(source) !in unifiedIds,
+                             )
+-                            unifiedIds = MusicProviderSelectionStore.unifiedSourceIds(context)
++                            unifiedIds = MusicProviderSelectionStore.unifiedSearchSourceIds(context)
+                         },
+                     )
+                 }
++                MeloXPreferenceRow(
++                    title = SourceId.MiguPublicSearch.displayName,
++                    subtitle = "公共歌曲搜索 · 无需登录",
++                    detail = if (SourceId.MiguPublicSearch in unifiedIds) stringResource(R.string.provider_enabled) else "",
++                    leading = { Spacer(Modifier.width(25.dp)) },
++                    onClick = {
++                        unifiedIds = MusicProviderSelectionStore.setUnifiedMiguSearchEnabled(
++                            context, SourceId.MiguPublicSearch !in unifiedIds,
++                        )
++                    },
++                )
+                 pluginSources.filter { it.canSearch }.forEach { source ->
+                     val isEnabled = source.id in unifiedIds
+                     MeloXPreferenceRow(
+@@ -627,7 +639,7 @@
+                         onClick = {
+                             try {
+                                 MusicProviderSelectionStore.setUnifiedPluginEnabled(context, source.id, !isEnabled)
+-                                unifiedIds = MusicProviderSelectionStore.unifiedSourceIds(context)
++                                unifiedIds = MusicProviderSelectionStore.unifiedSearchSourceIds(context)
+                                 pluginError = null
+                             } catch (failure: Exception) {
+                                 pluginError = source.id to PluginErrors.describe(failure)
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderSettingsHub.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderSettingsHub.kt
+@@ -16,6 +16,7 @@
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.collectAsState
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+@@ -32,6 +33,7 @@
+ import com.lladlam.melox.R
+ import com.lladlam.melox.core.account.NeteaseSessionStore
+ import com.lladlam.melox.core.music.model.MusicSource
++import com.lladlam.melox.core.music.model.SourceId
+ import com.lladlam.melox.core.music.provider.MusicProviderSelectionStore
+ import com.lladlam.melox.core.provider.netease.neteaseManagementAccount
+ import com.lladlam.melox.core.music.provider.ProviderAccountManager
+@@ -101,11 +103,12 @@
+     var liteVipClaimMessage by remember { mutableStateOf<String?>(null) }
+     val scope = rememberCoroutineScope()
+ 
+-    var unifiedEnabled by remember {
++    val unifiedSearchRevision by MusicProviderSelectionStore.unifiedSearchChanges.collectAsState()
++    var unifiedEnabled by remember(unifiedSearchRevision) {
+         mutableStateOf(MusicProviderSelectionStore.unifiedEnabled(context))
+     }
+-    var unifiedSources by remember {
+-        mutableStateOf(MusicProviderSelectionStore.unifiedSources(context))
++    var unifiedSources by remember(unifiedSearchRevision) {
++        mutableStateOf(MusicProviderSelectionStore.unifiedSearchSourceIds(context))
+     }
+ 
+     // Automatic playback source fallback stays disabled until the resolver has a
+@@ -342,7 +345,7 @@
+                         onCheckedChange = { enabled ->
+                             unifiedEnabled = enabled
+                             MusicProviderSelectionStore.setUnifiedEnabled(context, enabled)
+-                            unifiedSources = MusicProviderSelectionStore.unifiedSources(context)
++                            unifiedSources = MusicProviderSelectionStore.unifiedSearchSourceIds(context)
+                         },
+                     )
+ 
+@@ -358,17 +361,26 @@
+                                     account.loggedIn -> stringResource(R.string.provider_unified_logged_in)
+                                     else -> stringResource(R.string.provider_unified_logged_out)
+                                 },
+-                                checked = source in unifiedSources,
++                                checked = SourceId.fromBuiltIn(source) in unifiedSources,
+                                 onCheckedChange = { enabled ->
+-                                    unifiedSources = MusicProviderSelectionStore.setUnifiedSourceEnabled(
++                                    MusicProviderSelectionStore.setUnifiedSourceEnabled(
+                                         context = context,
+                                         source = source,
+                                         enabled = enabled,
+                                     )
++                                    unifiedSources = MusicProviderSelectionStore.unifiedSearchSourceIds(context)
+                                 },
+                             )
+                             Spacer(Modifier.height(7.dp))
+                         }
++                        ProviderSettingToggle(
++                            title = SourceId.MiguPublicSearch.displayName,
++                            subtitle = "公共歌曲搜索 · 无需登录",
++                            checked = SourceId.MiguPublicSearch in unifiedSources,
++                            onCheckedChange = { enabled ->
++                                unifiedSources = MusicProviderSelectionStore.setUnifiedMiguSearchEnabled(context, enabled)
++                            },
++                        )
+                     }
+             }
+             MeloXGlassButton(
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -406,12 +406,17 @@
+     val providerCatalog = currentProvider as? CatalogSearchCapability
+     val providerHome = currentProvider as? HomeFeedCapability
+     val unifiedService = remember(providerRegistry) { UnifiedMusicService(providerRegistry) }
+-    val unifiedEnabled = MusicProviderSelectionStore.unifiedEnabled(appContext)
+-    val unifiedSources = MusicProviderSelectionStore.unifiedSourceIds(appContext)
+-    val unifiedCatalog = usesUnifiedCatalogSearch(selectedPlugin, unifiedEnabled, unifiedSources, source)
+-
+-    val availableKinds = remember(source, providerCatalog, selectedPlugin, unifiedCatalog) {
+-        if (selectedPlugin != null) listOf(MeloXSearchKind.Songs)
++    val unifiedSearchRevision by MusicProviderSelectionStore.unifiedSearchChanges.collectAsState()
++    val (unifiedEnabled, unifiedSources) = remember(appContext, source, selectedPlugin, unifiedSearchRevision) {
++        MusicProviderSelectionStore.unifiedEnabled(appContext) to
++            MusicProviderSelectionStore.unifiedSearchSourceIds(appContext)
++    }
++    val catalogSources = lxUnifiedCatalogSearchSources(unifiedSources)
++    val miguOnlySearch = lxMiguOnlyUnifiedSearch(selectedPlugin, unifiedEnabled, unifiedSources)
++    val unifiedCatalog = usesUnifiedCatalogSearch(selectedPlugin, unifiedEnabled, catalogSources, source)
++
++    val availableKinds = remember(source, providerCatalog, selectedPlugin, unifiedCatalog, miguOnlySearch) {
++        if (selectedPlugin != null || miguOnlySearch) listOf(MeloXSearchKind.Songs)
+         else if (source == MusicSource.Netease) {
+             MeloXSearchKind.entries.filter { it != MeloXSearchKind.Podcasts || MeloXSettingsRuntime.podcastsEnabled }
+         } else {
+@@ -524,15 +529,26 @@
+             it.supports(com.lladlam.melox.core.music.provider.MusicCapability.Search)
+         } as? SearchCapability
+         val miguPrefixed = selectedPlugin == null && kind == MeloXSearchKind.Songs && LxMiguCatalog.keyword(keyword) != null
++        val exactUnifiedSongs = selectedPlugin == null && unifiedEnabled && kind == MeloXSearchKind.Songs
++        val suggestionSources = if (kind == MeloXSearchKind.Songs) unifiedSources else catalogSources
++        val fallback: (suspend (String) -> List<String>)? = when {
++            exactUnifiedSongs -> { q ->
++                lxUnifiedEngine.searchSongs(q, sources = unifiedSources, pageSizePerProvider = 8)
++                    .items.map { it.title }
++            }
++            capability != null -> { q -> capability.searchSongs(q, pageSize = 8).items.map { it.title } }
++            else -> null
++        }
+         val tipTarget = com.lladlam.melox.core.network.lxTipSearchTarget(
+             source = source,
+             selectedPlugin = selectedPlugin,
+             kind = kind,
+             query = keyword,
+             unifiedEnabled = unifiedEnabled,
+-            unifiedSources = unifiedSources,
++            unifiedSources = suggestionSources,
+         )
+-        if (!searchActive || keyword.isEmpty() || (tipTarget == null && (capability == null || miguPrefixed))) {
++        if (!searchActive || keyword.isEmpty() || (miguOnlySearch && kind != MeloXSearchKind.Songs) ||
++            (tipTarget == null && (fallback == null || miguPrefixed))) {
+             searchSuggestions = emptyList()
+             return@LaunchedEffect
+         }
+@@ -542,20 +558,18 @@
+                 val platforms = lxSuggestionPlatformOrder(
+                     primary = t.platform,
+                     unifiedEnabled = unifiedEnabled,
+-                    unifiedSources = unifiedSources,
++                    unifiedSources = suggestionSources,
+                     allowFallback = t.allowFallback,
+                 )
+                 lxUnifiedEngine.suggest(
+                     query = t.query,
+                     platforms = platforms,
+                     maxItems = 8,
+-                    fallbackSearch = if (t.allowFallback && capability != null) {
+-                        { q -> capability.searchSongs(q, pageSize = 8).items.map { it.title } }
+-                    } else null,
++                    fallbackSearch = fallback.takeIf { t.allowFallback },
+                 ).map { item -> if (t.prefix.isEmpty()) item else "${t.prefix}$item" }.distinct()
+             }.orEmpty()
+-            if (lxItems.isNotEmpty() || tipTarget != null || capability == null) lxItems
+-            else capability.searchSongs(keyword, pageSize = 8).items.map { it.title }.distinct().take(8)
++            if (lxItems.isNotEmpty() || tipTarget != null) lxItems
++            else fallback?.invoke(keyword).orEmpty().distinct().take(8)
+         }
+             .onSuccess {
+                 if (query.trim() == rawKeyword && searchActive && (selectedPlugin == null || target != null &&
+@@ -697,6 +711,10 @@
+             // 🔴 2026-12-18：上一轮可能在 `loading = true` 之后被取消（每敲一个字取消一轮），
+             //   若这里直接 return，`loading` 会永久停在 true ⇒ 退出输入态后结果区一直转圈。
+             //   早退路径必须自己把 loading 收干净（取消 ≠ 仍在加载）。
++            loading = false
++            return@LaunchedEffect
++        }
++        if (miguOnlySearch && kind != MeloXSearchKind.Songs) {
+             loading = false
+             return@LaunchedEffect
+         }
+@@ -847,7 +865,7 @@
+                         withContext(Dispatchers.IO) {
+                             lxUnifiedEngine.searchPlaylists(
+                                 query = keyword,
+-                                sources = unifiedSources,
++                                sources = catalogSources,
+                                 page = providerSearchPage,
+                                 pageSizePerProvider = 20,
+                                 previous = lxUnifiedPagination,
+@@ -883,7 +901,7 @@
+                         withContext(Dispatchers.IO) {
+                             lxUnifiedEngine.searchAlbums(
+                                 query = keyword,
+-                                sources = unifiedSources,
++                                sources = catalogSources,
+                                 page = providerSearchPage,
+                                 pageSizePerProvider = 20,
+                                 previous = lxUnifiedPagination,
+@@ -919,7 +937,7 @@
+                         withContext(Dispatchers.IO) {
+                             lxUnifiedEngine.searchArtists(
+                                 query = keyword,
+-                                sources = unifiedSources,
++                                sources = catalogSources,
+                                 page = providerSearchPage,
+                                 pageSizePerProvider = 20,
+                                 previous = lxUnifiedPagination,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PluginSettings.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PluginSettings.kt
+@@ -512,8 +512,9 @@
+         PluginManager.Status.Disabled -> "已禁用"
+         PluginManager.Status.Failed -> "启用失败"
+     }
+-    var aggregate by remember(manifest.sourceId) {
+-        mutableStateOf(manifest.sourceId in MusicProviderSelectionStore.unifiedSourceIds(context))
++    val unifiedSearchRevision by MusicProviderSelectionStore.unifiedSearchChanges.collectAsState()
++    var aggregate by remember(manifest.sourceId, unifiedSearchRevision) {
++        mutableStateOf(manifest.sourceId in MusicProviderSelectionStore.unifiedSearchSourceIds(context))
+     }
+     MeloXAlertDialog(
+         visible = true,
+@@ -554,7 +555,7 @@
+                             checked = aggregate,
+                             onCheckedChange = { enabled ->
+                                 MusicProviderSelectionStore.setUnifiedPluginEnabled(context, manifest.sourceId, enabled)
+-                                aggregate = manifest.sourceId in MusicProviderSelectionStore.unifiedSourceIds(context)
++                                aggregate = manifest.sourceId in MusicProviderSelectionStore.unifiedSearchSourceIds(context)
+                             },
+                             enabled = !busy,
+                         )

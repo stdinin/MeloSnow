@@ -40,7 +40,14 @@ internal data class LxTipSearchTarget(
  * Anonymous HTTPS adapters for LX Music's dedicated tipSearch endpoints across
  * wy, tx, kw, kg and mg. Never attaches user cookies or session credentials.
  */
-internal class LxTipSearch(client: OkHttpClient) {
+internal class LxTipSearch(
+    client: OkHttpClient,
+    private val nanoTime: () -> Long = System::nanoTime,
+) {
+    private data class CachedSuggestions(val created: Long, val items: List<String>)
+    private val cache = LinkedHashMap<Pair<String, String>, CachedSuggestions>(64, 0.75f, true)
+    private val coalescer = com.lladlam.melox.core.music.provider.LxInFlightCoalescer<Pair<String, String>>()
+    private val ttlNanos = TimeUnit.SECONDS.toNanos(30)
     private val http = client.newBuilder()
         .cookieJar(CookieJar.NO_COOKIES)
         .followRedirects(false)
@@ -51,9 +58,36 @@ internal class LxTipSearch(client: OkHttpClient) {
     suspend fun suggest(platform: String, query: String): List<String> {
         val term = query.trim()
         if (term.isEmpty()) return emptyList()
-        val request = lxTipSearchRequest(platform, term)
-        val raw = executeUtf8(request)
-        return lxTipSearchItems(platform, raw)
+        val key = platform to term
+        if (term.length <= 256) {
+            synchronized(cache) {
+                cache[key]?.let { cached ->
+                    if (nanoTime() - cached.created in 0 until ttlNanos) return cached.items.toList()
+                    cache.remove(key)
+                }
+            }
+        }
+        return coalescer.run(key) {
+            if (term.length <= 256) {
+                synchronized(cache) {
+                    cache[key]?.let { cached ->
+                        if (nanoTime() - cached.created in 0 until ttlNanos) return@run cached.items.toList()
+                        cache.remove(key)
+                    }
+                }
+            }
+            val request = lxTipSearchRequest(platform, term)
+            val raw = executeUtf8(request)
+            val items = lxTipSearchItems(platform, raw)
+            // Never cache errors, empty results or unexpectedly large payloads.
+            if (term.length <= 256 && items.isNotEmpty() && items.all { it.length <= 256 }) {
+                synchronized(cache) {
+                    cache[key] = CachedSuggestions(nanoTime(), items.toList())
+                    while (cache.size > 64) cache.remove(cache.entries.first().key)
+                }
+            }
+            items
+        }
     }
 
     private suspend fun executeUtf8(request: Request): String = suspendCancellableCoroutine { cont ->
@@ -99,12 +133,12 @@ internal fun lxTipSearchTarget(
         }
     }
     val platform = if (unifiedEnabled && kind == MeloXSearchKind.Songs) {
-        val codes = unifiedSources.mapNotNull { it.builtIn?.lxTipCode() }.toSet()
+        val codes = unifiedSources.mapNotNull { if (it == SourceId.MiguPublicSearch) "mg" else it.builtIn?.lxTipCode() }.toSet()
         when {
             unifiedSources.size == 1 -> codes.firstOrNull()
             "kw" in codes -> "kw"
             source.lxTipCode() in codes -> source.lxTipCode()
-            else -> listOf("kw", "wy", "tx", "kg").firstOrNull { it in codes }
+            else -> listOf("kw", "wy", "tx", "kg", "mg").firstOrNull { it in codes }
         }
     } else {
         source.lxTipCode()

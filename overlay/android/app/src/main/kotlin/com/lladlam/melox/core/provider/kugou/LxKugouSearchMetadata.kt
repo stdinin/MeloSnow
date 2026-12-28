@@ -1,6 +1,9 @@
 package com.lladlam.melox.core.provider.kugou
 
 import com.lladlam.melox.core.music.model.ProviderTrackMetadata
+import com.lladlam.melox.core.music.model.MusicArtistRef
+import com.lladlam.melox.core.music.model.MusicResourceId
+import com.lladlam.melox.core.music.model.MusicSource
 import org.json.JSONObject
 
 /** Retain only variants advertised by a positive size and a corresponding file hash. */
@@ -44,3 +47,20 @@ internal fun cleanLxKugouAlbumName(value: String): String =
             else String(Character.toChars(code))
         }
     }.replace('\u00a0', ' ').trim()
+
+/** Public search cards include ordered singer names and their original catalog IDs. */
+internal fun lxKugouSearchArtists(
+    row: JSONObject,
+    source: MusicSource,
+    fallback: List<MusicArtistRef>,
+): List<MusicArtistRef> {
+    val singers = row.optJSONArray("Singers") ?: return fallback
+    return (0 until singers.length()).mapNotNull { index ->
+        val singer = singers.optJSONObject(index) ?: return@mapNotNull null
+        val name = cleanLxKugouAlbumName(kugouFirstString(singer, "name", "Name"))
+            .takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val id = kugouFirstLong(singer, "id", "ID", "SingerID").takeIf { it > 0L }
+            ?.let { MusicResourceId(source, it.toString()) }
+        MusicArtistRef(id = id, name = name)
+    }.distinctBy { it.id?.value ?: it.name }.ifEmpty { fallback }
+}
