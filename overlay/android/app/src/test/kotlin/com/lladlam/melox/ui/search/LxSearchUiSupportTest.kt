@@ -75,4 +75,35 @@ class LxSearchUiSupportTest {
         assertEquals(listOf("mg"), lxSuggestionPlatformOrder("mg", true, setOf(mg), true))
         assertEquals(listOf("wy"), lxSuggestionPlatformOrder("wy", true, setOf(wy), true))
     }
+
+    @Test
+    fun adaptiveDebounceAndMiguLiveTargetsAreResponsiveAndExact() {
+        val wy = SourceId.fromBuiltIn(MusicSource.Netease)
+        val tx = SourceId.fromBuiltIn(MusicSource.QQMusic)
+        val mg = SourceId.MiguPublicSearch
+
+        // Adaptive debounce: fast for CJK >= 2 or Latin >= 4, conservative for 1 char
+        assertEquals(0L, lxAdaptiveLiveSearchDebounceMs("   "))
+        assertEquals(360L, lxAdaptiveLiveSearchDebounceMs("a"))
+        assertEquals(280L, lxAdaptiveLiveSearchDebounceMs("jay"))
+        assertEquals(210L, lxAdaptiveLiveSearchDebounceMs("晴天"))
+        assertEquals(210L, lxAdaptiveLiveSearchDebounceMs("Shape of You"))
+        assertEquals(200L, lxTipSearchDebounceMs("晴"))
+        assertEquals(130L, lxTipSearchDebounceMs("晴天"))
+
+        // Explicit Migu prefix routes strictly to Migu even when unified is off
+        val prefixTarget = lxLiveSearchTarget("咪咕：晴天", MusicSource.Netease, unifiedEnabled = false, unifiedSources = setOf(wy, tx))
+        assertEquals(LxLiveSearchTarget("晴天", setOf(mg)), prefixTarget)
+        assertEquals(null, lxLiveSearchTarget("mg:", MusicSource.Netease, unifiedEnabled = true, unifiedSources = setOf(wy, mg)))
+
+        // Multi-platform mixed selector routes strictly to selected set
+        val mixedTarget = lxLiveSearchTarget("晴天", MusicSource.Netease, unifiedEnabled = true, unifiedSources = setOf(wy, tx, mg))
+        assertEquals(LxLiveSearchTarget("晴天", setOf(wy, tx, mg)), mixedTarget)
+
+        // Progressive status shows pending sources cleanly without hiding failures
+        val status = lxProgressiveSearchStatus(emptyList(), setOf(mg))
+        assertEquals(1, status.size)
+        assertEquals(mg, status.single().sourceId)
+        assertEquals("加载中…", status.single().message)
+    }
 }
