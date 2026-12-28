@@ -37,9 +37,10 @@ jobs:
           printf 'no\n' | avdmanager create avd -n melosnow_qa_239 -k "system-images;android-35;google_apis;x86_64" --device pixel_6 --force
           test -s "$ANDROID_AVD_HOME/melosnow_qa_239.ini"
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx melosnow_qa_239
-      - name: Run synthetic tests at the Xiaomi 13 window size
+      - name: Run synthetic tests and record device logs
         env:
           GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4g'
+          MELOSNOW_LX_SOAK_SECONDS: '60'
         run: |
           adb start-server
           nohup "$ANDROID_HOME/emulator/emulator" -avd melosnow_qa_239 -port 5554 -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader -feature -Vulkan > qa-results/emulator.log 2>&1 < /dev/null &
@@ -48,6 +49,7 @@ jobs:
           timeout 90 bash -c 'until adb -s emulator-5554 shell svc wifi disable && adb -s emulator-5554 shell svc data disable; do sleep 2; done'
           adb -s emulator-5554 shell wm size 1080x2400
           adb -s emulator-5554 shell wm density 440
+          nohup adb -s emulator-5554 logcat -v threadtime -s AndroidRuntime Build239TabletSmoke ActivityManager SurfaceFlinger lmkd > qa-results/guest.log 2>&1 < /dev/null &
           bash tools/device-smoke.sh emulator-5554
       - name: Reset the isolated QA profile and configure the tablet window
         if: always()
@@ -56,8 +58,8 @@ jobs:
           adb -s emulator-5554 shell pm path "$app.test" | grep -q '^package:'
           adb -s emulator-5554 shell pm clear "$app" | grep -Fx Success
           # Preserve the 800 x 1280 dp window with a smaller software-rendered framebuffer.
-          adb -s emulator-5554 shell wm size 1200x1920
-          adb -s emulator-5554 shell wm density 240
+          adb -s emulator-5554 shell wm size 800x1280
+          adb -s emulator-5554 shell wm density 160
           adb -s emulator-5554 shell settings put system accelerometer_rotation 0
           adb -s emulator-5554 shell settings put system user_rotation 1
       - name: Re-run playback tests at the Redmi Pad Pro window size
@@ -67,16 +69,6 @@ jobs:
             -e class com.lladlam.melox.playback.LxPlaybackDeviceTest \
             io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee qa-results/playback-tablet.log
           grep -Eq '^OK \(4 tests\)' qa-results/playback-tablet.log
-      - name: Open tablet views and rotate during real MediaSession playback
-        if: always()
-        run: |
-          app=io.github.stdinin.melosnow.deviceqa
-          adb -s emulator-5554 shell pm path "$app.test" | grep -q '^package:'
-          adb -s emulator-5554 shell pm grant "$app" android.permission.POST_NOTIFICATIONS || true
-          timeout 180 adb -s emulator-5554 shell am instrument -w -r \
-            -e class com.lladlam.melox.playback.Build239TabletSmokeTest \
-            "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee qa-results/rotation-and-navigation.log
-          grep -Eq '^OK \(1 test\)' qa-results/rotation-and-navigation.log
       - name: Record portrait and landscape app startup
         if: always()
         run: |
@@ -93,11 +85,18 @@ jobs:
           adb -s emulator-5554 shell settings put system user_rotation 0
           sleep 2
           adb -s emulator-5554 exec-out screencap -p > qa-results/tablet-portrait.png
-          adb -s emulator-5554 shell wm size 1080x2400
-          adb -s emulator-5554 shell wm density 440
-          sleep 2
-          adb -s emulator-5554 exec-out screencap -p > qa-results/phone-portrait.png
           adb -s emulator-5554 shell logcat -d -s AndroidRuntime Build239TabletSmoke > qa-results/android-crashes.log
+      - name: Open tablet views and rotate during real MediaSession playback
+        if: always()
+        run: |
+          app=io.github.stdinin.melosnow.deviceqa
+          adb -s emulator-5554 shell pm path "$app.test" | grep -q '^package:'
+          adb -s emulator-5554 shell am force-stop "$app"
+          adb -s emulator-5554 shell pm grant "$app" android.permission.POST_NOTIFICATIONS || true
+          timeout 180 adb -s emulator-5554 shell am instrument -w -r \
+            -e class com.lladlam.melox.playback.Build239TabletSmokeTest \
+            "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee qa-results/rotation-and-navigation.log
+          grep -Eq '^OK \(1 test\)' qa-results/rotation-and-navigation.log
       - name: Collect Android diagnostics
         if: always()
         run: |
