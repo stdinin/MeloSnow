@@ -1,0 +1,11 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouApiClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouApiClient.kt
+@@ -354,7 +354,7 @@
+         return MusicTrack(
+             id = MusicResourceId(MusicSource.Kugou, hash),
+             title = title,
+-            artists = artistNames.map { MusicArtistRef(name = it) },
++            artists = lxKugouSearchArtists(item, MusicSource.Kugou, artistNames.map { MusicArtistRef(name = it) }),
+             album = albumName.takeIf(String::isNotBlank)?.let {
+                 MusicAlbumRef(
+                     id = albumId?.let { value -> MusicResourceId(MusicSource.Kugou, value) },

@@ -20,6 +20,7 @@ internal fun lxKugouLiteCatalogTrack(
     return track.copy(
         // Search advertisements do not prove that a specific account can play a track.
         availability = TrackAvailability.Unknown,
+        artists = lxKugouSearchArtists(row, MusicSource.KugouLite, track.artists),
         album = track.album?.let { album ->
             val name = cleanLxKugouAlbumName(album.name)
             album.copy(name = name, id = album.id?.takeUnless { it.value == "0" })

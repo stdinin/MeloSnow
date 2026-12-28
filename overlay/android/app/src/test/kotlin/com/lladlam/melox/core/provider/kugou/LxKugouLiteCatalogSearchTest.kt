@@ -27,6 +27,16 @@ class LxKugouLiteCatalogSearchTest {
         assertNull(lxKugouLiteCatalogTrack(row) { nativeTrack(MusicSource.Kugou) })
     }
 
+    @Test fun publicSingerIdsRemainConceptEditionIds() {
+        val row = JSONObject("""{"Singers":[{"name":"<em>First</em>","id":71},{"name":"Second","id":0}]}""")
+        val singers = requireNotNull(lxKugouLiteCatalogTrack(row) { nativeTrack() }).artists
+        assertEquals(listOf("First", "Second"), singers.map { it.name })
+        assertEquals(MusicResourceId(MusicSource.KugouLite, "71"), singers.first().id)
+        assertNull(singers.last().id)
+        assertEquals(MusicResourceId(MusicSource.Kugou, "71"),
+            lxKugouSearchArtists(row, MusicSource.Kugou, emptyList()).first().id)
+    }
+
     @Test fun albumAudioIdIsOnlyTakenFromItsOwnField() {
         val row = JSONObject("""{"MixSongID":22,"Audioid":55}""")
         val metadata = requireNotNull(lxKugouLiteCatalogTrack(row) { nativeTrack() }).providerMetadata as ProviderTrackMetadata.Kugou
