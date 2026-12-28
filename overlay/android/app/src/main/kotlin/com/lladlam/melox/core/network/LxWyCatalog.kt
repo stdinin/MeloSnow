@@ -52,6 +52,12 @@ internal class LxWyCatalog(private val request: (String, JSONObject) -> JSONObje
         }
     }
 
+    fun hotSearch(): List<String> {
+        val data = read("/api/search/chart/detail", JSONObject().put("id", "HOT_SEARCH_SONG#@#"))
+            .getJSONObject("data")
+        return hotWords(data.getJSONArray("itemList"), "searchWord")
+    }
+
     fun playlists(category: String, page: Int, size: Int): JSONArray {
         val args = window(page, size)
         val cat = category.trim().ifBlank { "全部" }
