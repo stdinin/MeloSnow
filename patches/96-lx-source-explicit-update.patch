@@ -1,0 +1,223 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserSourceStore.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserSourceStore.kt
+@@ -58,18 +58,24 @@
+     }
+ 
+     @Synchronized
+-    fun import(context: Context, script: String): LxUserSourceRecord {
++    fun import(context: Context, script: String): LxUserSourceRecord = install(context, script, null)
++
++    @Synchronized
++    fun replace(context: Context, id: String, script: String): LxUserSourceRecord = install(context, script, id)
++
++    private fun install(context: Context, script: String, replaceId: String?): LxUserSourceRecord {
+         val normalizedScript = script.removePrefix("\uFEFF")
+         require(normalizedScript.toByteArray(Charsets.UTF_8).size <= MaxScriptBytes) { "音乐源脚本过大（最大 9 MB）" }
+         require(looksLikeLxMusicSource(normalizedScript)) { "不是有效的 LX Music 音乐源脚本" }
+         val metadata = LxUserScriptMetadata.parse(normalizedScript)
+         val id = LxSourceFiles.newId()
+-        val record = LxUserSourceRecord(id, metadata)
+         val app = context.applicationContext
++        val previous = list(app)
++        val plan = planLxSourceInstall(previous, LxUserSourceRecord(id, metadata), replaceId, MaxSources)
+         val files = sourceFiles(app)
+         files.write(id, normalizedScript)
+-        val previous = list(app)
+-        val records = (previous + record).takeLast(MaxSources)
++        val record = plan.record
++        val records = plan.retained
+         // Publish the retained list first, then retire both newly dropped
+         // sessions and files left behind by older application versions.
+         saveList(app, records)
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderServicesScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderServicesScreen.kt
+@@ -152,6 +152,8 @@
+     var showLxImportDialog by remember { mutableStateOf(false) }
+     var lxImportUrl by remember { mutableStateOf("") }
+     var lxImportError by remember { mutableStateOf<String?>(null) }
++    var lxReplaceId by remember { mutableStateOf<String?>(null) }
++    var lxImportBusy by remember { mutableStateOf(false) }
+     var showJellyfinDialog by remember { mutableStateOf(false) }
+     var jellyfinServerUrl by remember { mutableStateOf(JellyfinSessionStore.read(context).serverUrl) }
+     var jellyfinUsername by remember { mutableStateOf(JellyfinSessionStore.read(context).userName) }
+@@ -238,30 +240,49 @@
+         }
+     }
+     val lxFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
++        if (uris.isEmpty() || lxImportBusy || !showLxImportDialog) return@rememberLauncherForActivityResult
++        val replaceId = lxReplaceId
++        if (replaceId != null && uris.size != 1) {
++            lxImportError = "更新音源时请选择一个 JS 文件"
++            return@rememberLauncherForActivityResult
++        }
++        lxImportBusy = true
+         scope.launch {
+-            val failures = mutableListOf<String>()
+-            var imported = 0
+-            uris.forEachIndexed { index, uri ->
+-                runCatching {
+-                    val script = withContext(Dispatchers.IO) {
+-                        context.contentResolver.openInputStream(uri)?.let { readLxScriptDocument(it) }
+-                            ?: error(context.getString(R.string.provider_source_unreadable))
++            try {
++                val failures = mutableListOf<String>()
++                var imported = 0
++                uris.forEachIndexed { index, uri ->
++                    try {
++                        withContext(Dispatchers.IO) {
++                            val script = context.contentResolver.openInputStream(uri)?.let { readLxScriptDocument(it) }
++                                ?: error(context.getString(R.string.provider_source_unreadable))
++                            check(ThirdPartyMusicSourceConsentStore.enabled(context)) { "第三方音源授权已撤回" }
++                            if (replaceId == null) LxUserSourceStore.import(context, script)
++                            else LxUserSourceStore.replace(context, replaceId, script)
++                        }
++                        imported++
++                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
++                        throw cancelled
++                    } catch (failure: Exception) {
++                        failures += context.getString(R.string.provider_file_import_failed, index + 1, failure.message ?: context.getString(R.string.provider_import_generic_failed))
+                     }
+-                    withContext(Dispatchers.IO) { LxUserSourceStore.import(context, script) }
+-                }.onSuccess {
+-                    imported++
+-                }.onFailure {
+-                    failures += context.getString(R.string.provider_file_import_failed, index + 1, it.message ?: context.getString(R.string.provider_import_generic_failed))
+-                }
+-            }
+-            lxSources = LxUserSourceStore.list(context)
+-            lxImportError = when {
+-                failures.isEmpty() -> context.getString(R.string.provider_imported_count, imported)
+-                imported > 0 -> context.getString(R.string.provider_imported_partial, imported, failures.size, failures.joinToString("\n"))
+-                else -> failures.joinToString("\n")
+-            }
+-            showLxImportDialog = true
++                }
++                lxSources = LxUserSourceStore.list(context)
++                if (replaceId != null && imported == 1) {
++                    lxReplaceId = null
++                    lxImportUrl = ""
++                    lxImportError = null
++                    showLxImportDialog = false
++                } else {
++                    lxImportError = when {
++                        failures.isEmpty() -> context.getString(R.string.provider_imported_count, imported)
++                        imported > 0 -> context.getString(R.string.provider_imported_partial, imported, failures.size, failures.joinToString("\n"))
++                        else -> failures.joinToString("\n")
++                    }
++                }
++            } finally {
++                lxImportBusy = false
++            }
+         }
+     }
+ 
+@@ -560,7 +581,7 @@
+                     title = stringResource(R.string.provider_add_source),
+                     subtitle = stringResource(R.string.provider_add_source_subtitle),
+                     leading = { MeloXSymbolIcon(MeloXSymbol.Plus, Modifier.size(24.dp), MeloXSystemColors.Red) },
+-                    onClick = { showLxImportDialog = true; lxImportError = null },
++                    onClick = { lxReplaceId = null; lxImportUrl = ""; showLxImportDialog = true; lxImportError = null },
+                     showTopSeparator = false,
+                 )
+                 lxSources.forEach { source ->
+@@ -755,6 +776,19 @@
+                 }
+                 lxProbe?.let { Text(it, fontSize = 13.sp) }
+             }
++            MeloXGlassButton(
++                onClick = {
++                    close {
++                        manageLxId = null
++                        lxReplaceId = source.id
++                        lxImportUrl = ""
++                        lxImportError = null
++                        showLxImportDialog = true
++                    }
++                },
++                modifier = Modifier.fillMaxWidth(),
++                style = MeloXGlassButtonStyle.Plain,
++            ) { Text("更新音源") }
+             Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                 for (step in listOf(-1, 1)) {
+                     if (index + step in lxSources.indices) {
+@@ -784,9 +818,15 @@
+             }
+         }
+     }
+-    MeloXAlertDialog(visible = showLxImportDialog, onDismiss = { showLxImportDialog = false }, title = stringResource(R.string.provider_import_lx)) {
++    MeloXAlertDialog(
++        visible = showLxImportDialog,
++        dismissEnabled = !lxImportBusy,
++        onDismiss = { if (!lxImportBusy) { showLxImportDialog = false; lxReplaceId = null } },
++        title = if (lxReplaceId == null) stringResource(R.string.provider_import_lx) else "更新音源",
++    ) {
+         Text(
+-            stringResource(R.string.provider_import_lx_hint),
++            if (lxReplaceId == null) stringResource(R.string.provider_import_lx_hint)
++            else "选择新版 JS 文件或填写可信的更新地址，保留当前启用状态与优先级。",
+             modifier = Modifier.padding(top = 8.dp),
+             color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f),
+             fontSize = 13.sp,
+@@ -795,7 +835,7 @@
+         MeloXGlassButton(
+             // Android file providers often label .js as application/javascript,
+             // octet-stream, or provide no MIME type at all.
+-            onClick = { lxFileLauncher.launch(arrayOf("*/*")) },
++            onClick = { if (!lxImportBusy) lxFileLauncher.launch(arrayOf("*/*")) },
+             modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+             style = MeloXGlassButtonStyle.BorderedProminent,
+         ) { Text(stringResource(R.string.provider_import_local)) }
+@@ -811,15 +851,18 @@
+         }
+         Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+             MeloXGlassButton(
+-                onClick = { showLxImportDialog = false },
++                onClick = { if (!lxImportBusy) { showLxImportDialog = false; lxReplaceId = null } },
+                 modifier = Modifier.weight(1f),
+                 style = MeloXGlassButtonStyle.Plain,
+             ) { Text(stringResource(R.string.action_cancel)) }
+             MeloXGlassButton(
+                 onClick = {
++                    if (lxImportBusy) return@MeloXGlassButton
++                    lxImportBusy = true
+                     val url = lxImportUrl.trim()
++                    val replaceId = lxReplaceId
+                     scope.launch {
+-                        runCatching {
++                        try {
+                             require(url.startsWith("https://") || url.startsWith("http://")) { context.getString(R.string.provider_invalid_http) }
+                             val script = withContext(Dispatchers.IO) {
+                                 val request = okhttp3.Request.Builder().url(url).build()
+@@ -834,17 +877,27 @@
+                                     response.body.string()
+                                 }
+                             }
+-                            withContext(Dispatchers.IO) { LxUserSourceStore.import(context, script) }
+-                        }.onSuccess {
++                            withContext(Dispatchers.IO) {
++                                check(ThirdPartyMusicSourceConsentStore.enabled(context)) { "第三方音源授权已撤回" }
++                                if (replaceId == null) LxUserSourceStore.import(context, script)
++                                else LxUserSourceStore.replace(context, replaceId, script)
++                            }
+                             lxSources = LxUserSourceStore.list(context)
+                             lxImportUrl = ""
++                            lxReplaceId = null
+                             showLxImportDialog = false
+-                        }.onFailure { lxImportError = it.message ?: context.getString(R.string.provider_import_failed) }
++                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
++                            throw cancelled
++                        } catch (failure: Exception) {
++                            lxImportError = failure.message ?: context.getString(R.string.provider_import_failed)
++                        } finally {
++                            lxImportBusy = false
++                        }
+                     }
+                 },
+                 modifier = Modifier.weight(1f),
+                 style = MeloXGlassButtonStyle.BorderedProminent,
+-            ) { Text(stringResource(R.string.provider_import)) }
++            ) { Text(if (lxImportBusy) "处理中…" else if (lxReplaceId != null) "更新" else stringResource(R.string.provider_import)) }
+         }
+     }
+     MeloXAlertDialog(visible = showJellyfinDialog, dismissEnabled = !jellyfinBusy, onDismiss = { if (!jellyfinBusy) showJellyfinDialog = false }, title = stringResource(R.string.provider_connect_jellyfin)) {
