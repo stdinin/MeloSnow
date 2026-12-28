@@ -1,0 +1,69 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXAdaptiveLayout.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXAdaptiveLayout.kt
+@@ -187,12 +187,13 @@
+      * 的宽松判据（搜索页间距、资料库列数、发现页宽度在用），本字段则是播放页能不能塞下
+      * 一整列播放器的硬尺寸判据。
+      *
++     * · 竖屏恒 false（含平板）：保留竖屏封面、歌词及沉浸式播放布局；
+      * · Phone 恒 false ⇒ 手机横屏（含 20:9 / 21:9）永远不会碰任何车机 / 平板分支；
+      * · CarHeadUnit 恒 true（在用户打开分屏的前提下）⇒ **矮车机不再被 heightClass Compact 误杀**；
+      * · Tablet 沿用 `heightClass != Compact` 原语义（横屏 Tablet 定义里本就 ≥ 480dp）。
+      */
+     val supportsPlayerTwoPane: Boolean
+-        get() = splitScreenEnabled && when (deviceProfile) {
++        get() = isLandscape && splitScreenEnabled && when (deviceProfile) {
+             MeloXDeviceProfile.CarHeadUnit -> true
+             // 平板档已靠「宽高比 ≥ 2.0」在 [meloXClassifyDevice] 排除手机横屏 ⇒ 恒双栏。
+             // 旧逻辑额外卡 `heightClass != Compact`（= heightDp ≥ 480），会让 OEM 高 density
+@@ -231,6 +232,31 @@
+     // 像素 → dp 四舍五入（`roundToInt`），避免亚像素截断导致尺寸分级边界抖动。
+     val width = with(density) { containerSize.width.toDp().value.roundToInt() }
+     val height = with(density) { containerSize.height.toDp().value.roundToInt() }
++    // ROM 权威信号：uiMode 是设备静态属性，不参与转屏瞬间的布局结构切换 ⇒ 无滞后风险
++    // （与「横屏分栏判据只能用 measure Constraints」那条铁律针对的不是同一维度）。
++    val context = LocalContext.current
++    val automotive = remember(context) {
++        val uiMode = context.applicationContext.resources.configuration.uiMode
++        (uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_CAR ||
++            context.packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)
++    }
++    return meloXWindowInfoForSize(
++        width, height, automotive,
++        com.lladlam.melox.ui.settings.MeloXSettingsRuntime.splitScreenEnabled,
++    )
++}
++
++/**
++ * Resolve the actual content bounds (a full window or a single measured pane).
++ * Keep this pure so rotation, resized tablet windows and phone widths can be
++ * tested without a physical device.
++ */
++internal fun meloXWindowInfoForSize(
++    width: Int,
++    height: Int,
++    automotive: Boolean = false,
++    splitEnabled: Boolean = true,
++): MeloXWindowInfo {
+     val widthClass = when {
+         width >= WIDTH_EXPANDED_DP -> MeloXWindowWidthClass.Expanded
+         width >= WIDTH_MEDIUM_DP -> MeloXWindowWidthClass.Medium
+@@ -241,19 +267,10 @@
+         height >= HEIGHT_MEDIUM_DP -> MeloXWindowHeightClass.Medium
+         else -> MeloXWindowHeightClass.Compact
+     }
+-    // ROM 权威信号：uiMode 是设备静态属性，不参与转屏瞬间的布局结构切换 ⇒ 无滞后风险
+-    // （与「横屏分栏判据只能用 measure Constraints」那条铁律针对的不是同一维度）。
+-    val context = LocalContext.current
+-    val automotive = remember(context) {
+-        val uiMode = context.applicationContext.resources.configuration.uiMode
+-        (uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_CAR ||
+-            context.packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)
+-    }
+     val profile = meloXClassifyDevice(width, height, automotive)
+     // 与 [meloXClassifyDevice] 用同一份 dp 输入算，保证「设备档 / 超宽几何」不会一个用
+     // 内容区、一个用整窗而互相打架。
+     val ultrawideGeometry = meloXIsUltrawide(width, height)
+-    val splitEnabled = com.lladlam.melox.ui.settings.MeloXSettingsRuntime.splitScreenEnabled
+     return when (widthClass) {
+         MeloXWindowWidthClass.Compact ->
+             MeloXWindowInfo(
