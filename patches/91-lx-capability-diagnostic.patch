@@ -1,0 +1,96 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderServicesScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderServicesScreen.kt
+@@ -96,6 +96,8 @@
+ import com.lladlam.melox.ui.legal.MeloXThirdPartyMusicSourceConsentDialog
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.runInterruptible
++import com.lladlam.melox.core.provider.lxuser.probeLxPlaybackPlatforms
+ import kotlinx.coroutines.withContext
+ 
+ private enum class ServicesAccountAction { Logout, Switch }
+@@ -719,17 +721,30 @@
+                         lxProbe = "检测中…"
+                         scope.launch {
+                             lxProbe = try {
+-                                withContext(Dispatchers.IO) {
+-                                    check(ThirdPartyMusicSourceConsentStore.enabled(context))
+-                                    check(LxUserSourceStore.enabled(context).any { it.id == source.id })
+-                                    val code = requireNotNull(LxUserSourceStore.script(context, source.id))
+-                                    val runtime = com.lladlam.melox.core.provider.lxuser.LxUserRuntime.session(source.id, code)
+-                                    listOf("wy", "tx", "kw", "kg").filter {
+-                                        runtime.supportsSource(it) && runtime.supportsAction(it, "musicUrl")
+-                                    }.joinToString(" · ").ifBlank { "未发现可用的播放接口" }
++                                runInterruptible(Dispatchers.IO) {
++                                    val platforms = probeLxPlaybackPlatforms(
++                                        isCurrent = {
++                                            ThirdPartyMusicSourceConsentStore.enabled(context) &&
++                                                LxUserSourceStore.enabled(context).any { it.id == source.id }
++                                        },
++                                        inspect = {
++                                            val code = requireNotNull(LxUserSourceStore.script(context, source.id))
++                                            val runtime = com.lladlam.melox.core.provider.lxuser.LxUserRuntime.session(source.id, code)
++                                            val supports: (String) -> Boolean = { platform -> runtime.supportsSource(platform) &&
++                                                runtime.supportsAction(platform, "musicUrl") }
++                                            supports
++                                        },
++                                    )
++                                    when {
++                                        platforms == null -> "音源已停用或授权已撤回"
++                                        platforms.isEmpty() -> "未发现可用的播放接口"
++                                        else -> platforms.joinToString(" · ")
++                                    }
+                                 }
+                             } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                 throw cancelled
++                            } catch (_: java.util.concurrent.TimeoutException) {
++                                "脚本初始化超时"
+                             } catch (_: Exception) {
+                                 "脚本初始化失败"
+                             }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -8,6 +8,7 @@
+ import com.lladlam.melox.core.music.model.MusicTrack
+ import com.lladlam.melox.core.music.model.TrackAvailability
+ import com.lladlam.melox.core.music.model.lxRecordingCode
++import com.lladlam.melox.core.provider.lxuser.LxMusicPlatforms
+ import com.lladlam.melox.core.provider.lxuser.LxUserRuntime
+ import com.lladlam.melox.core.provider.lxuser.LxUserScript
+ import com.lladlam.melox.core.provider.lxuser.LxUserSourceStore
+@@ -150,7 +151,7 @@
+         resolveSourceCandidates(track, quality, listOf(origin))?.let { return it }
+         if (title.isBlank() || artist.isBlank() || artist == "未知歌手") return null
+         val orderedSources = supportedLxSourceCodes().let { supported ->
+-            LX_ALL_SOURCES.filter { it != origin && it in supported }
++            LxMusicPlatforms.filter { it != origin && it in supported }
+         }
+         for (code in orderedSources) {
+             val candidate = trackForLxSource(track, code) ?: continue
+@@ -206,7 +207,7 @@
+             val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull() ?: continue
+             val codes = lxAttempt {
+                 val runtime = LxUserRuntime.session(record.id, script)
+-                LX_ALL_SOURCES.filter { runtime.supportsSource(it) && runtime.supportsAction(it, "musicUrl") }
++                LxMusicPlatforms.filter { runtime.supportsSource(it) && runtime.supportsAction(it, "musicUrl") }
+             }.getOrNull() ?: continue
+             supported.addAll(codes)
+         }
+@@ -311,7 +312,6 @@
+ 
+     private companion object {
+         const val TAG = "MeloXThirdParty"
+-        val LX_ALL_SOURCES = listOf("kw", "kg", "tx", "wy", "mg")
+     }
+ }
+ 
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/ThirdPartyMusicSourceConsentStore.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/ThirdPartyMusicSourceConsentStore.kt
+@@ -27,6 +27,7 @@
+             .edit()
+             .putBoolean(KeyEnabled, false)
+             .apply()
++        com.lladlam.melox.core.provider.lxuser.LxUserRuntime.evictAll()
+     }
+ 
+     fun membershipFallbackOnly(context: Context): Boolean = context.applicationContext

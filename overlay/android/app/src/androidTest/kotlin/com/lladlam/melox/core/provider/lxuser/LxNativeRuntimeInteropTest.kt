@@ -120,4 +120,19 @@ class LxNativeRuntimeInteropTest {
             LxUserRuntime.evict(id)
         }
     }
+
+    @Test fun diagnosticReportsMiguWithoutExecutingAPlaybackAction() {
+        val client = OkHttpClient.Builder().addInterceptor { error("No HTTP expected") }.build()
+        LxUserRuntime(client).use { runtime ->
+            val platforms = probeLxPlaybackPlatforms({ true }) {
+                runtime.load(LxUserScript("""
+                    lx.on("request", () => { throw Error("diagnostics must not invoke playback") })
+                    lx.send("inited", { sources: {mg: {type: "music", actions: ["musicUrl"], qualitys: ["128k"]}} })
+                """.trimIndent()))
+                val supports: (String) -> Boolean = { runtime.supportsSource(it) && runtime.supportsAction(it, "musicUrl") }
+                supports
+            }
+            assertEquals(listOf("mg"), platforms)
+        }
+    }
 }
