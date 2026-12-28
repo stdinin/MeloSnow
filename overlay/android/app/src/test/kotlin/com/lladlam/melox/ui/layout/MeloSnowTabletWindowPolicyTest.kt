@@ -53,6 +53,13 @@ class MeloSnowTabletWindowPolicyTest {
     }
 
     @Test
+    fun tabletClassificationAloneDoesNotEnablePlayerPanes() {
+        assertFalse(meloXWindowInfoForSize(820, 600).supportsPlayerTwoPane)
+        assertFalse(meloXWindowInfoForSize(870, 460).supportsPlayerTwoPane)
+        assertTrue(meloXWindowInfoForSize(840, 480).supportsPlayerTwoPane)
+    }
+
+    @Test
     fun disablingSplitRespectsUserPreferenceAndCarLayoutStillWorks() {
         assertFalse(meloXWindowInfoForSize(1280, 800, splitEnabled = false).supportsPlayerTwoPane)
         val car = meloXWindowInfoForSize(1280, 400)
