@@ -20,6 +20,8 @@ import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.provider.MeloXUnifiedFavorites
+import com.lladlam.melox.core.remoteconfig.MeloXRemoteConfigConsent
+import com.lladlam.melox.ui.settings.MeloXSettingsPreferences
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -49,6 +51,10 @@ class Build239TabletSmokeTest {
         val previousFavorites = MeloXUnifiedFavorites.enabled(context)
         var controller: MediaController? = null
         try {
+            // Seed a disposable, offline profile after onboarding. No real accounts are used.
+            MeloXSettingsPreferences.setBoolean(context, "onboarding_completed", true)
+            MeloXSettingsPreferences.setBoolean(context, "appearance_picker_completed", true)
+            MeloXRemoteConfigConsent.reject(context)
             runBlocking { MeloXUnifiedFavorites.initialize(context, emptySet()) }
             MeloXUnifiedFavorites.set(context, libraryTrack, true)
             assertTrue(automation.setRotation(UiAutomation.ROTATION_FREEZE_90))

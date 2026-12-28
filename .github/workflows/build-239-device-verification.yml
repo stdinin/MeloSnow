@@ -79,6 +79,8 @@ jobs:
           component="$app/com.lladlam.melox.MainActivity"
           adb -s emulator-5554 shell pm path "$app" | grep -q '^package:'
           adb -s emulator-5554 shell pm grant "$app" android.permission.POST_NOTIFICATIONS || true
+          adb -s emulator-5554 shell settings put system accelerometer_rotation 0
+          adb -s emulator-5554 shell settings put system user_rotation 1
           adb -s emulator-5554 shell am start -W -n "$component" | tee qa-results/tablet-launch.log
           sleep 3
           adb -s emulator-5554 shell dumpsys activity activities | grep mResumedActivity > qa-results/tablet-resumed.log || true
