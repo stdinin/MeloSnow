@@ -284,7 +284,7 @@ private fun normalizedArtistSignature(track: MusicTrack): String =
 
 /**
  * Deduplicates and ranks unified song results while keeping same-title different-version
- * tracks (e.g. Original vs Live vs DJ vs Remix vs Instrumental) distinct.
+ * tracks (Original / Live / DJ / Remix / Instrumental / Acoustic / Cover / SpeedUp / Demo) distinct.
  */
 internal fun lxDeduplicateAndRankSongs(
     keyword: String,
@@ -292,24 +292,33 @@ internal fun lxDeduplicateAndRankSongs(
     mode: LxUnifiedDeduplicationMode = LxUnifiedDeduplicationMode.PreservePerSource,
 ): List<LxUnifiedSongItem> {
     if (tracks.isEmpty()) return emptyList()
-    // Step 1: Remove exact (sourceId, id) duplicates and rank with LX similarity ordering.
-    val ranked = lxSearchOrder(keyword, tracks)
+    // Step 1: Remove exact (sourceId, id) duplicates and rank with multi-signal relevance ordering.
+    val ranked = lxRelevanceOrder(keyword, tracks)
 
-    // Step 2: Version-aware deduplication.
+    // Step 2: Version-aware deduplication across all 9 search version classes.
     val kept = mutableListOf<MutableSongGroup>()
     for (track in ranked) {
-        val identity = lxTitleIdentity(track.title)
+        val detail = lxSearchVersionDetail(track.title)
         val artists = normalizedArtistSignature(track)
         val isrc = lxRecordingCode(track.isrc)
         val match = kept.firstOrNull { group ->
-            isDuplicateRecording(group, track, identity.baseTitle, identity.version, identity.versionLabel, artists, isrc, mode)
+            isDuplicateRecording(
+                group = group,
+                candidate = track,
+                baseTitle = detail.baseTitle,
+                versionKind = detail.versionKind,
+                versionLabel = detail.versionLabel,
+                artistSignature = artists,
+                isrc = isrc,
+                mode = mode,
+            )
         }
         if (match == null) {
             kept += MutableSongGroup(
                 primary = track,
-                baseTitle = identity.baseTitle,
-                version = identity.version,
-                versionLabel = identity.versionLabel,
+                baseTitle = detail.baseTitle,
+                versionKind = detail.versionKind,
+                versionLabel = detail.versionLabel,
                 artistSignature = artists,
                 isrc = isrc,
             )
@@ -323,7 +332,7 @@ internal fun lxDeduplicateAndRankSongs(
 private class MutableSongGroup(
     val primary: MusicTrack,
     val baseTitle: String,
-    val version: LxTitleVersion,
+    val versionKind: LxSearchVersionKind,
     val versionLabel: String,
     val artistSignature: String,
     val isrc: String?,
@@ -334,16 +343,16 @@ private fun isDuplicateRecording(
     group: MutableSongGroup,
     candidate: MusicTrack,
     baseTitle: String,
-    version: LxTitleVersion,
+    versionKind: LxSearchVersionKind,
     versionLabel: String,
     artistSignature: String,
     isrc: String?,
     mode: LxUnifiedDeduplicationMode,
 ): Boolean {
-    // Never merge tracks with different version semantics (Original vs Live vs DJ vs Remix vs Instrumental).
-    if (group.version != version) return false
+    // Never merge tracks with different version semantics (Original / Live / DJ / Remix / Instrumental / Acoustic / Cover / SpeedUp / Demo).
+    if (group.versionKind != versionKind) return false
     // Distinct sub-version labels (e.g. different remixers or live venues) remain separate.
-    if (group.version != LxTitleVersion.Original && group.versionLabel != versionLabel) return false
+    if (group.versionKind != LxSearchVersionKind.Original && group.versionLabel != versionLabel) return false
     // Conflicting recording codes always indicate distinct recordings.
     if (isrc != null && (group.isrc?.let { it != isrc } == true ||
         group.alternates.any { lxRecordingCode(it.isrc)?.let { code -> code != isrc } == true })) return false
