@@ -45,7 +45,11 @@ jobs:
           set -euo pipefail
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
-          echo no | avdmanager create avd -n melosnow-qa -k "system-images;android-35;google_apis;x86_64" --force
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n melosnow-qa -k "system-images;android-35;google_apis;x86_64" --device pixel_6 --force
+          ls -la "$ANDROID_AVD_HOME" 
           "$ANDROID_HOME/emulator/emulator" -avd melosnow-qa -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -memory 4096 > /tmp/emulator.log 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" || true' EXIT
