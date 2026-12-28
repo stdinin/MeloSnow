@@ -1,0 +1,279 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserSourceStore.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserSourceStore.kt
+@@ -114,8 +114,11 @@
+                 })
+             }
+         }
+-        context.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
+-            .edit().putString(KeyList, json.toString()).apply()
++        val prefs = context.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
++        val encoded = json.toString()
++        if (prefs.getString(KeyList, null) == encoded) return
++        prefs.edit().putString(KeyList, encoded).apply()
++        LxConfigurationRevision.process.advance()
+     }
+ 
+     /** LX v5 sources are often obfuscated and encode public names as Unicode escapes. */
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/ThirdPartyMusicSourceConsentStore.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/ThirdPartyMusicSourceConsentStore.kt
+@@ -1,6 +1,7 @@
+ package com.lladlam.melox.core.music.provider
+ 
+ import android.content.Context
++import com.lladlam.melox.core.provider.lxuser.LxConfigurationRevision
+ 
+ /** Local consent gate for user-configured music sources. It is never remote-controlled. */
+ object ThirdPartyMusicSourceConsentStore {
+@@ -14,19 +15,25 @@
+         .getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
+         .getBoolean(KeyEnabled, false)
+ 
++    @Synchronized
+     fun accept(context: Context) {
++        val changed = !enabled(context)
+         context.applicationContext.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
+             .edit()
+             .putBoolean(KeyEnabled, true)
+             .putString(KeyAgreementVersion, AgreementVersion)
+             .apply()
++        if (changed) LxConfigurationRevision.process.advance()
+     }
+ 
++    @Synchronized
+     fun reject(context: Context) {
++        val changed = enabled(context)
+         context.applicationContext.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
+             .edit()
+             .putBoolean(KeyEnabled, false)
+             .apply()
++        if (changed) LxConfigurationRevision.process.advance()
+         com.lladlam.melox.core.provider.lxuser.LxUserRuntime.evictAll()
+     }
+ 
+@@ -34,8 +41,11 @@
+         .getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
+         .getBoolean(KeyMembershipFallbackOnly, false)
+ 
++    @Synchronized
+     fun setMembershipFallbackOnly(context: Context, enabled: Boolean) {
++        val changed = membershipFallbackOnly(context) != enabled
+         context.applicationContext.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
+             .edit().putBoolean(KeyMembershipFallbackOnly, enabled).apply()
++        if (changed) LxConfigurationRevision.process.advance()
+     }
+ }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -9,6 +9,7 @@
+ import com.lladlam.melox.core.music.model.TrackAvailability
+ import com.lladlam.melox.core.music.model.lxRecordingCode
+ import com.lladlam.melox.core.provider.lxuser.LxMusicPlatforms
++import com.lladlam.melox.core.provider.lxuser.LxConfigurationRevision
+ import com.lladlam.melox.core.provider.lxuser.LxUserRuntime
+ import com.lladlam.melox.core.provider.lxuser.LxUserScript
+ import com.lladlam.melox.core.provider.lxuser.LxUserSourceStore
+@@ -20,6 +21,7 @@
+ import com.lladlam.melox.core.music.model.MusicResourceId
+ import com.lladlam.melox.core.music.provider.MeloXMusicProviders
+ import com.lladlam.melox.core.music.provider.SearchCapability
++import com.lladlam.melox.core.music.provider.ThirdPartyMusicSourceConsentStore
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.runBlocking
+ import kotlinx.coroutines.withTimeoutOrNull
+@@ -38,16 +40,23 @@
+ )
+ 
+ /** Resolves a song through locally installed LX Music user API scripts. */
+-class LxUserPlaybackResolver(
++class LxUserPlaybackResolver internal constructor(
+     context: Context,
++    private val sourceConsent: () -> Boolean,
+ ) {
++    constructor(context: Context) : this(context, { ThirdPartyMusicSourceConsentStore.enabled(context) })
++
+     private val appContext = context.applicationContext
+     private val inFlight = ConcurrentHashMap<LxRequestKey, java.util.concurrent.CompletableFuture<LxUserPlaybackResult?>>()
+ 
+     private val failedLinks = LxFailedLinks()
+     internal fun rejectLink(url: String) = failedLinks.reject(url)
+ 
+-    fun cacheIdentity(): String = orderLxScriptsForPlayback(LxUserSourceStore.enabled(appContext)).joinToString("|") { it.id }
++    fun cacheIdentity(): String = LxConfigurationRevision.process.cacheIdentity(
++        orderLxScriptsForPlayback(LxUserSourceStore.enabled(appContext)).map { it.id },
++    )
++
++    private fun scopeCurrent(scope: String): Boolean = sourceConsent() && scope == cacheIdentity()
+ 
+     internal fun resolveArtwork(track: MusicTrack): String? =
+         resolveAction(track, "pic")?.let { value ->
+@@ -75,6 +84,7 @@
+     }
+ 
+     private fun resolveAction(track: MusicTrack, action: String): Any? {
++        if (!sourceConsent()) return null
+         val sourceCode = if (LxMiguCatalog.ids(track.id) != null) "mg" else when (track.id.sourceId.builtIn) {
+             MusicSource.QQMusic -> "tx"
+             MusicSource.Kugou,
+@@ -85,10 +95,14 @@
+             else -> return null
+         }
+         val song = buildLxMusicInfo(track, sourceCode, AudioQualityTier.Standard.toLxQuality())
++        val scope = cacheIdentity()
+         for (record in orderLxScriptsForPlayback(LxUserSourceStore.enabled(appContext))) {
++            if (!scopeCurrent(scope)) return null
+             val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull() ?: continue
+             val result = lxAttempt {
+-                val runtime = LxUserRuntime.session(record.id, script)
++                if (!scopeCurrent(scope)) return@lxAttempt null
++                val runtime = LxUserRuntime.session(record.id, script) { scopeCurrent(scope) }
++                if (!scopeCurrent(scope)) return@lxAttempt null
+                 if (!runtime.supportsSource(sourceCode) || !runtime.supportsAction(sourceCode, action)) return@lxAttempt null
+                 runtime.callAction(action, song + mapOf(
+                         "source" to sourceCode,
+@@ -98,6 +112,7 @@
+             }.onFailure { error ->
+                 Log.w(TAG, "LX $action failed script=${record.id} detail=${error.safeLogMessage()}")
+             }.getOrNull()
++            if (!scopeCurrent(scope)) return null
+             if (result != null) return result
+         }
+         return null
+@@ -122,14 +137,20 @@
+     }
+ 
+     internal fun resolve(track: MusicTrack, quality: AudioQualityTier): LxUserPlaybackResult? {
++        if (!sourceConsent()) return null
+         if (track.id.sourceId.builtIn == null && LxMiguCatalog.ids(track.id) == null) return null
+         val requestKey = LxRequestKey(track, quality, cacheIdentity())
+         val pending = java.util.concurrent.CompletableFuture<LxUserPlaybackResult?>()
+         val existing = inFlight.putIfAbsent(requestKey, pending)
+-        if (existing != null) return lxAttempt { existing.get(45L, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
++        if (existing != null) return lxAttempt {
++            val resolved = existing.get(45L, java.util.concurrent.TimeUnit.SECONDS)
++            if (!scopeCurrent(requestKey.scripts)) throw IOException("音源已变更，请重新播放")
++            resolved
++        }.getOrNull()
+         return try {
+-            val resolved = resolveUncached(track, quality)
+-            if (requestKey.scripts != cacheIdentity()) throw IOException("音源已变更，请重新播放")
++            if (!scopeCurrent(requestKey.scripts)) throw IOException("音源已变更，请重新播放")
++            val resolved = resolveUncached(track, quality, requestKey.scripts)
++            if (!scopeCurrent(requestKey.scripts)) throw IOException("音源已变更，请重新播放")
+             pending.complete(resolved)
+             resolved
+         } catch (error: Throwable) {
+@@ -140,22 +161,23 @@
+         }
+     }
+ 
+-    private fun resolveUncached(track: MusicTrack, quality: AudioQualityTier): LxUserPlaybackResult? {
++    private fun resolveUncached(track: MusicTrack, quality: AudioQualityTier, scope: String): LxUserPlaybackResult? {
+         if (LxMiguCatalog.ids(track.id) != null)
+-            return resolveSourceCandidates(track, quality, listOf("mg"))
++            return resolveSourceCandidates(track, quality, listOf("mg"), scope)
+         val title = track.title
+         val artist = track.artists.firstOrNull()?.name.orEmpty().trim()
+         // An ID suffices on the original platform. Never match across platforms without metadata.
+         val origin = lxSourceCode(track.id.source) ?: return null
+         // Do not initialize unrelated scripts or search other platforms on an original-ID hit.
+-        resolveSourceCandidates(track, quality, listOf(origin))?.let { return it }
++        resolveSourceCandidates(track, quality, listOf(origin), scope)?.let { return it }
+         if (title.isBlank() || artist.isBlank() || artist == "未知歌手") return null
+-        val orderedSources = supportedLxSourceCodes().let { supported ->
++        val orderedSources = supportedLxSourceCodes(scope).let { supported ->
+             LxMusicPlatforms.filter { it != origin && it in supported }
+         }
+         for (code in orderedSources) {
++            if (!scopeCurrent(scope)) return null
+             val candidate = trackForLxSource(track, code) ?: continue
+-            resolveSourceCandidates(candidate, quality, listOf(code))?.let { return it }
++            resolveSourceCandidates(candidate, quality, listOf(code), scope)?.let { return it }
+         }
+         Log.i(TAG, "LX unresolved source=${track.id.sourceId.value} scripts=${LxUserSourceStore.enabled(appContext).size}")
+         return null
+@@ -201,12 +223,15 @@
+         return matched
+     }
+ 
+-    private fun supportedLxSourceCodes(): Set<String> {
++    private fun supportedLxSourceCodes(scope: String): Set<String> {
+         val supported = linkedSetOf<String>()
+         for (record in orderLxScriptsForPlayback(LxUserSourceStore.enabled(appContext))) {
++            if (!scopeCurrent(scope)) return emptySet()
+             val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull() ?: continue
+             val codes = lxAttempt {
+-                val runtime = LxUserRuntime.session(record.id, script)
++                if (!scopeCurrent(scope)) return@lxAttempt emptyList()
++                val runtime = LxUserRuntime.session(record.id, script) { scopeCurrent(scope) }
++                if (!scopeCurrent(scope)) return@lxAttempt emptyList()
+                 LxMusicPlatforms.filter { runtime.supportsSource(it) && runtime.supportsAction(it, "musicUrl") }
+             }.getOrNull() ?: continue
+             supported.addAll(codes)
+@@ -218,6 +243,7 @@
+         track: MusicTrack,
+         quality: AudioQualityTier,
+         sourceCodes: List<String>,
++        scope: String,
+     ): LxUserPlaybackResult? {
+         val lxQuality = quality.toLxQuality()
+         val validSourceCodes = sourceCodes.filter { code ->
+@@ -231,10 +257,13 @@
+         }
+         if (validSourceCodes.isEmpty()) return null
+         for (record in orderLxScriptsForPlayback(LxUserSourceStore.enabled(appContext))) {
++            if (!scopeCurrent(scope)) return null
+             val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull() ?: continue
+             var phase = "load"
+             val resolved = lxAttempt {
+-                val runtime = LxUserRuntime.session(record.id, script)
++                if (!scopeCurrent(scope)) return@lxAttempt null
++                val runtime = LxUserRuntime.session(record.id, script) { scopeCurrent(scope) }
++                if (!scopeCurrent(scope)) return@lxAttempt null
+                 phase = "request"
+                 validSourceCodes.asSequence()
+                     .filter { runtime.supportsSource(it) && runtime.supportsAction(it, "musicUrl") }
+@@ -245,7 +274,8 @@
+                     .mapNotNull { (source, sourceQuality) ->
+                         Log.d(TAG, "LX candidate script=${record.id} source=$source requested=$lxQuality actual=$sourceQuality")
+                         val candidateSong = buildLxMusicInfo(track, source, sourceQuality)
+-                        lxAttempt {
++                        lxAttempt candidate@{
++                            if (!scopeCurrent(scope)) return@candidate null
+                             runtime.callAction(
+                                 "musicUrl",
+                                 candidateSong + mapOf(
+@@ -284,6 +314,7 @@
+                         "error=${error.javaClass.simpleName} detail=${error.safeLogMessage()}",
+                 )
+             }.getOrNull()
++            if (!scopeCurrent(scope)) return null
+             if (resolved != null) return resolved
+         }
+         return null
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -971,8 +971,8 @@
+          * their remote configuration during startup, so rebuilding the runtime
+          * for every song repeats that work and drops the initialized state.
+          */
+-        fun session(id: String, source: String): LxUserRuntime =
+-            sessions.get(id, { LxUserRuntime() }) { it.load(LxUserScript(source)) }
++        fun session(id: String, source: String, isCurrent: () -> Boolean = { true }): LxUserRuntime =
++            sessions.get(id, { LxUserRuntime() }, isCurrent) { it.load(LxUserScript(source)) }
+ 
+         fun evict(id: String) = sessions.evict(id)
+ 
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderServicesScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderServicesScreen.kt
+@@ -750,7 +750,10 @@
+                                         },
+                                         inspect = {
+                                             val code = requireNotNull(LxUserSourceStore.script(context, source.id))
+-                                            val runtime = com.lladlam.melox.core.provider.lxuser.LxUserRuntime.session(source.id, code)
++                                            val runtime = com.lladlam.melox.core.provider.lxuser.LxUserRuntime.session(source.id, code) {
++                                                ThirdPartyMusicSourceConsentStore.enabled(context) &&
++                                                    LxUserSourceStore.enabled(context).any { it.id == source.id }
++                                            }
+                                             val supports: (String) -> Boolean = { platform -> runtime.supportsSource(platform) &&
+                                                 runtime.supportsAction(platform, "musicUrl") }
+                                             supports

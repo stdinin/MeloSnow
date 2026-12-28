@@ -15,7 +15,8 @@ internal class LxRuntimeSessions<T : AutoCloseable>(
     private val lock = Any()
     private val sessions = mutableMapOf<String, Slot<T>>()
 
-    fun get(id: String, create: () -> T, load: (T) -> Unit): T {
+    fun get(id: String, create: () -> T, isCurrent: () -> Boolean = { true }, load: (T) -> Unit): T {
+        if (!isCurrent()) throw retired()
         val candidate = Slot<T>()
         val slot = synchronized(lock) {
             val existing = sessions[id]
@@ -23,7 +24,11 @@ internal class LxRuntimeSessions<T : AutoCloseable>(
                 existing
             } else candidate.also { sessions[id] = it }
         }
-        if (slot !== candidate) return await(slot.ready)
+        if (slot !== candidate) {
+            val runtime = await(slot.ready)
+            if (!isCurrent()) throw retired()
+            return runtime
+        }
 
         try {
             val runtime = create()
@@ -37,7 +42,9 @@ internal class LxRuntimeSessions<T : AutoCloseable>(
                 runtime.close()
                 throw retired()
             }
+            if (!isCurrent()) throw retired()
             load(runtime)
+            if (!isCurrent()) throw retired()
             synchronized(lock) {
                 if (sessions[id] !== slot) throw retired()
                 slot.ready.complete(runtime)

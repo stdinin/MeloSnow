@@ -49,7 +49,7 @@ class LxPlaybackDeviceTest {
         val resolver = NeteasePlaybackResolver(
             localSourceProvider = { local },
             thirdPartySourcesEnabled = { consent },
-            lxUserPlayback = LxUserPlaybackResolver(context),
+            lxUserPlayback = LxUserPlaybackResolver(context) { consent },
             resolveNativeSource = { _, quality -> fixturePlayback("native", quality) },
         )
         val request = DataSpec.Builder()
