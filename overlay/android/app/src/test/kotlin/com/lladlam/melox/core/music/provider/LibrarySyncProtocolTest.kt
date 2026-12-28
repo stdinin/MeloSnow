@@ -76,6 +76,16 @@ class LibrarySyncProtocolTest {
         }.isFailure)
     }
 
+    @Test fun credentialAndDevicePrivateFieldsAreRejectedRecursively() {
+        for (payload in listOf(
+            """{"token":"do-not-sync"}""",
+            """{"metadata":{"cookie":"do-not-sync"}}""",
+            """{"provider":{"playlistWriteScope":"private"}}"""
+        )) {
+            assertTrue(runCatching { op(payload = payload) }.isFailure)
+        }
+    }
+
     @Test fun duplicateLogicalClockInOneEnvelopeIsRejected() {
         assertTrue(runCatching {
             LibrarySyncEnvelope("device_A001", 1, listOf(op(counter = 1), op("other", counter = 1)))
