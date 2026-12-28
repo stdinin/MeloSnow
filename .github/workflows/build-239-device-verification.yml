@@ -8,6 +8,8 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      ANDROID_AVD_HOME: ${{ runner.temp }}/melosnow-239-avd
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,13 +33,16 @@ jobs:
           sdkmanager "platform-tools" "platforms;android-37.1" "build-tools;37.0.0" "ndk;29.0.14206865" "emulator" "system-images;android-35;google_apis;x86_64"
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
-          echo no | avdmanager create avd -n melosnow-qa-239 -k "system-images;android-35;google_apis;x86_64" --force
-          mkdir -p qa-results
-          nohup "$ANDROID_HOME/emulator/emulator" -avd melosnow-qa-239 -port 5554 -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect > qa-results/emulator.log 2>&1 < /dev/null &
+          mkdir -p "$ANDROID_AVD_HOME" qa-results
+          printf 'no\n' | avdmanager create avd -n melosnow-qa-239 -k "system-images;android-35;google_apis;x86_64" --device pixel_6 --force
+          test -s "$ANDROID_AVD_HOME/melosnow-qa-239.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx melosnow-qa-239
       - name: Run synthetic tests at the Xiaomi 13 window size
         env:
           GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4g'
         run: |
+          adb start-server
+          nohup "$ANDROID_HOME/emulator/emulator" -avd melosnow-qa-239 -port 5554 -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect > qa-results/emulator.log 2>&1 < /dev/null &
           timeout 120 adb -s emulator-5554 wait-for-device
           timeout 180 bash -c 'until [[ $(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
           adb -s emulator-5554 shell svc wifi disable
