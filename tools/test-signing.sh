@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Exercise actual PKCS12 provisioning and fail-closed publication wiring.
-# gh and apksigner are mocked; Android CI itself verifies real APKs with apksigner.
+# Tests both mocked apksigner formats (legacy and Build-Tools 37+) and real apksigner when present.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 mkdir -p "$temp/bin" "$temp/build/debug" "$temp/sdk"
+
 cat > "$temp/bin/gh" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -17,11 +18,35 @@ case "$1 $2" in
   *) exit 1 ;;
 esac
 MOCK
+
 cat > "$temp/sdk/apksigner" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 case $1 in
-  verify) echo "Signer #1 certificate SHA-256 digest: $MOCK_CERT" ;;
+  verify)
+    case "${MOCK_APKSIGNER_FORMAT:-legacy}" in
+      legacy)
+        echo "Signer #1 certificate DN: CN=MeloSnow, O=Personal Development"
+        echo "Signer #1 certificate SHA-256 digest: $MOCK_CERT"
+        ;;
+      v2_37)
+        echo "V2 Signer: certificate DN: C=US, O=Android, CN=Android Debug"
+        echo "V2 Signer: certificate SHA-256 digest: $MOCK_CERT"
+        echo "V2 Signer: public key SHA-256 digest: $(printf '%064d' 9)"
+        ;;
+      v3_37)
+        echo "V3.0 Signer: certificate DN: CN=MeloSnow, O=Personal Development"
+        echo "V3.0 Signer: certificate SHA-256 digest: $MOCK_CERT"
+        echo "V3.0 Signer: public key SHA-256 digest: $(printf '%064d' 9)"
+        echo "Source Stamp Signer: certificate SHA-256 digest: $(printf '%064d' 8)"
+        ;;
+      multi)
+        echo "Signer #1 certificate SHA-256 digest: $MOCK_CERT"
+        echo "Signer #2 certificate SHA-256 digest: $(printf '%064d' 7)"
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
   sign)
     while [[ $1 != --out ]]; do shift; done
     cp -- "$3" "$2"
@@ -29,33 +54,118 @@ case $1 in
   *) exit 1 ;;
 esac
 MOCK
-chmod +x "$temp"/bin/gh "$temp"/sdk/apksigner
+
+cat > "$temp/sdk/aapt" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $1 == dump && $2 == badging ]]; then
+  echo "package: name='${MOCK_APP_ID:-io.github.stdinin.melosnow.dev}' versionCode='149' versionName='0.8.1' platformBuildVersionName='17'"
+else
+  exit 1
+fi
+MOCK
+
+chmod +x "$temp"/bin/gh "$temp"/sdk/apksigner "$temp"/sdk/aapt
 export PATH="$temp/bin:$PATH" MOCK_HOME="$temp" MELOSNOW_SIGNING_DIR="$temp/key"
+
+# 1. Provision PKCS12 keystore idempotently
 bash tools/setup-signing.sh
 [[ -s $temp/key/melosnow.p12 && -s $temp/MELOSNOW_SIGNING_KEYSTORE_B64 && -s $temp/MELOSNOW_SIGNING_PASSWORD ]]
 [[ $(wc -c < "$temp/MELOSNOW_SIGNING_PASSWORD") == 64 ]]
 original=$(sha256sum "$temp/key/melosnow.p12")
 bash tools/setup-signing.sh
 [[ $original == "$(sha256sum "$temp/key/melosnow.p12")" ]]
-printf fixture > "$temp/build/debug/app-arm64-v8a-debug.apk"
+
+# Create valid minimal ZIP fixtures as APKs
+python3 - "$temp/build/debug/app-arm64-v8a-debug.apk" "$temp/build/debug/app-universal-debug.apk" <<'PY'
+import sys, zipfile
+for path in sys.argv[1:]:
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("AndroidManifest.xml", b"fixture-manifest")
+        zf.writestr("classes.dex", b"fixture-dex")
+PY
+
 export MOCK_CERT=$(cat "$temp/pin")
+
+# 2. Preview mode with Build-Tools 37 V2 format
 unset MELOSNOW_SIGNING_KEYSTORE_B64 MELOSNOW_SIGNING_PASSWORD MELOSNOW_SIGNER_SHA256
-bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk"
+MOCK_APKSIGNER_FORMAT=v2_37 MELOSNOW_EXPECTED_APPLICATION_ID=io.github.stdinin.melosnow.dev \
+  bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk"
 grep -q '^mode=preview$' "$temp/build/published/signing-report.txt"
+grep -q '^signing_mode=preview$' "$temp/build/published/BUILD-INFO.txt"
+grep -q 'applicationId=io.github.stdinin.melosnow.dev' "$temp/build/published/BUILD-INFO.txt"
+(cd "$temp/build/published" && sha256sum -c SHA256SUMS >/dev/null)
 rm -rf "$temp/build/published"
+
+# 3. Persistent mode with Build-Tools 37 V3.0 format + Source Stamp + public key lines
 export MELOSNOW_SIGNING_KEYSTORE_B64=$(cat "$temp/MELOSNOW_SIGNING_KEYSTORE_B64")
 export MELOSNOW_SIGNING_PASSWORD=$(cat "$temp/MELOSNOW_SIGNING_PASSWORD")
 export MELOSNOW_SIGNER_SHA256="$MOCK_CERT"
-bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk"
+MOCK_APKSIGNER_FORMAT=v3_37 MELOSNOW_EXPECTED_APPLICATION_ID=io.github.stdinin.melosnow.dev \
+  bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk"
+grep -q '^mode=persistent$' "$temp/build/published/signing-report.txt"
+grep -q '^app-arm64-v8a-debug.apk ' "$temp/build/published/signing-report.txt"
+grep -q '^app-universal-debug.apk ' "$temp/build/published/signing-report.txt"
+(cd "$temp/build/published" && sha256sum -c SHA256SUMS >/dev/null)
+rm -rf "$temp/build/published"
+
+# 4. Persistent mode with legacy Signer #1 format
+MOCK_APKSIGNER_FORMAT=legacy bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk"
 grep -q '^mode=persistent$' "$temp/build/published/signing-report.txt"
 rm -rf "$temp/build/published"
+
+# 5. Fail closed on multiple signers
+if MOCK_APKSIGNER_FORMAT=multi bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk" 2>/dev/null; then exit 1; fi
+[[ ! -e $temp/build/published ]]
+
+# 6. Fail closed on unexpected applicationId
+if MELOSNOW_EXPECTED_APPLICATION_ID=com.wrong.pkg bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk" 2>/dev/null; then exit 1; fi
+[[ ! -e $temp/build/published ]]
+
+# 7. Fail closed on fingerprint mismatch
 export MELOSNOW_SIGNER_SHA256=$(printf '%064d' 0)
-if bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk"; then exit 1; fi
+if bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk" 2>/dev/null; then exit 1; fi
 [[ ! -e $temp/build/published ]]
+
+# 8. Fail closed on incomplete persistent config
 unset MELOSNOW_SIGNING_KEYSTORE_B64
-if bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk"; then exit 1; fi
+if bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk" 2>/dev/null; then exit 1; fi
 [[ ! -e $temp/build/published ]]
+
+# 9. Fail closed on corrupt (non-ZIP) APK
+printf 'not-a-zip' > "$temp/build/debug/app-corrupt-debug.apk"
+unset MELOSNOW_SIGNER_SHA256 MELOSNOW_SIGNING_PASSWORD
+if bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk" 2>/dev/null; then exit 1; fi
+[[ ! -e $temp/build/published ]]
+rm -f "$temp/build/debug/app-corrupt-debug.apk"
+
+# 10. Refuse to overwrite a differently pinned repo signer
 printf '%064d' 0 > "$temp/pin"
-if bash tools/setup-signing.sh; then exit 1; fi
+if bash tools/setup-signing.sh 2>/dev/null; then exit 1; fi
 [[ $original == "$(sha256sum "$temp/key/melosnow.p12")" ]]
+
+# 11. Real apksigner sign+verify test when Android Build-Tools 37.0.0 is installed
+real_bt="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/build-tools/37.0.0"
+if [[ -x "$real_bt/apksigner" ]]; then
+  mkdir -p "$temp/real-bt"
+  cat > "$temp/real-bt/apksigner" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ \$1 == sign || \$1 == verify ]]; then
+  cmd=\$1
+  shift
+  exec "$real_bt/apksigner" "\$cmd" --min-sdk-version 24 "\$@"
+fi
+exec "$real_bt/apksigner" "\$@"
+EOF
+  chmod +x "$temp/real-bt/apksigner"
+  export MELOSNOW_SIGNING_KEYSTORE_B64=$(cat "$temp/MELOSNOW_SIGNING_KEYSTORE_B64")
+  export MELOSNOW_SIGNING_PASSWORD=$(cat "$temp/MELOSNOW_SIGNING_PASSWORD")
+  export MELOSNOW_SIGNER_SHA256="$MOCK_CERT"
+  bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/real-bt"
+  grep -q "^app-arm64-v8a-debug.apk signer=${MOCK_CERT,,}$" "$temp/build/published/signing-report.txt"
+  (cd "$temp/build/published" && sha256sum -c SHA256SUMS >/dev/null)
+  rm -rf "$temp/build/published"
+fi
+
 echo 'Signing configuration regression passed.'
