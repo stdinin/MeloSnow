@@ -21,10 +21,10 @@ class LxHttpQueueInteropTest {
                     runtime.load(LxUserScript("""
                         lx.request("https://example.invalid/queue", {}, (error, response, body) => {
                           lx.on("request", () => ({ rejected: !!error, empty: response == null && body == null }))
-                          lx.send("inited", { sources: { wy: { type: "music", actions: ["musicUrl"], qualitys: ["128k"] } } })
+                          lx.send("inited", { sources: { wy: { type: "music", actions: ["lyric"], qualitys: ["128k"] } } })
                         })
                     """.trimIndent()))
-                    val value = runtime.callAction("musicUrl", mapOf("source" to "wy")) as Map<*, *>
+                    val value = runtime.callAction("lyric", mapOf("source" to "wy")) as Map<*, *>
                     assertEquals(true, value["rejected"])
                     assertEquals(true, value["empty"])
                 }
