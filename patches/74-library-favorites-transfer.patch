@@ -1,0 +1,160 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/MeloXUnifiedFavorites.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/MeloXUnifiedFavorites.kt
+@@ -172,6 +172,17 @@
+         return report
+     }
+ 
++    /** Add a validated transfer without replacing existing preferences or source choices. */
++    internal fun mergeTransfer(context: Context, imported: List<MusicTrack>): Int = synchronized(writeLock) {
++        val current = readTracks(context)
++        val merged = mergeImportedFavorites(current, current, imported)
++        val added = merged.size - current.size
++        if (imported.isNotEmpty()) {
++            check(writeTracks(context, merged, commitTransfer = true))
++        }
++        added
++    }
++
+     fun fromNetease(song: SearchSong): MusicTrack = song.toLegacyNeteaseFavorite()
+ 
+     private suspend fun loadFavorites(context: Context, source: MusicSource): FavoriteImportRead.Ready {
+@@ -211,7 +222,7 @@
+     }
+ 
+     private fun writeTracks(context: Context, tracks: List<MusicTrack>, notify: Boolean = true, removed: Set<MusicResourceId> = emptySet(),
+-                            beforePersist: () -> Boolean = { true }): Boolean {
++                            beforePersist: () -> Boolean = { true }, commitTransfer: Boolean = false): Boolean {
+         synchronized(writeLock) {
+             val raw = prefs(context).getString(KeyTracks, null).orEmpty()
+             // A corrupt payload must never crash a favorite toggle, and must not be
+@@ -227,7 +238,11 @@
+             val array = mergeFavoriteRecords(previous, tracks, removed)
+             val editor = prefs(context).edit().putString(KeyTracks, array.toString())
+             if (!beforePersist()) return false
+-            editor.apply()
++            if (commitTransfer) {
++                // One durable preference commit; never publish a success before it returns.
++                if (!initialized(context)) editor.putBoolean(KeyInitialized, true).putBoolean(KeyEnabled, true)
++                check(editor.commit()) { "收藏写入失败，请重试" }
++            } else editor.apply()
+             snapshotCache.remove(context.applicationContext)
+         }
+         if (notify) bumpRevision()
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
+@@ -1,7 +1,10 @@
+ package com.lladlam.melox.ui.settings
+ 
+ import com.lladlam.melox.ui.glass.MeloXTaskProgress
++import android.net.Uri
+ import androidx.activity.compose.BackHandler
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.FlowRow
+@@ -26,6 +29,7 @@
+ import com.lladlam.melox.core.music.model.MusicPlaylistSummary
+ import com.lladlam.melox.core.music.model.MusicResourceId
+ import com.lladlam.melox.core.music.model.SourceId
++import com.lladlam.melox.core.music.provider.LibraryTransfer
+ import com.lladlam.melox.core.music.provider.MeloXMusicProviders
+ import com.lladlam.melox.core.music.provider.PlaylistMigration
+ import com.lladlam.melox.ui.MeloXBottomContentClearance
+@@ -74,6 +78,47 @@
+     var stopped by remember { mutableStateOf(false) }
+     val running = task != null
+     val availableTargets = targets.filter { it.signedIn && it.id in selectedTargets }
++    var transferMessage by remember { mutableStateOf<String?>(null) }
++    var transferring by remember { mutableStateOf(false) }
++    fun transfer(uri: Uri, exporting: Boolean) {
++        if (task != null) return
++        transferMessage = null
++        transferring = true
++        results = emptyList()
++        stopped = false
++        total = 0
++        task = scope.launch {
++            try {
++                val report = withContext(Dispatchers.IO) {
++                    val resolver = app.contentResolver
++                    if (exporting) {
++                        requireNotNull(resolver.openOutputStream(uri, "wt")).use { LibraryTransfer.export(app, it) }
++                    } else {
++                        requireNotNull(resolver.openInputStream(uri)).use { LibraryTransfer.restore(app, it) }
++                    }
++                }
++                transferMessage = if (exporting) {
++                    "已导出 ${report.tracks} 首收藏，跳过 ${report.skipped} 首非便携曲目"
++                } else {
++                    "已合并收藏，新增 ${report.tracks} 首；原有收藏保留"
++                }
++            } catch (cancelled: CancellationException) {
++                throw cancelled
++            } catch (_: Exception) {
++                transferMessage = "资料库文件操作失败。请确认文件完整、格式受支持且可访问后重试。"
++            } finally {
++                transferring = false
++                task = null
++            }
++        }
++    }
++    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
++        uri?.let { transfer(it, true) }
++    }
++    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
++        uri?.let { transfer(it, false) }
++    }
++
+ 
+     LaunchedEffect(source, refresh, providerGeneration) {
+         val id = source ?: return@LaunchedEffect
+@@ -103,7 +148,7 @@
+         title = stringResource(R.string.playlist_migration_title),
+         onNavigateBack = { if (!running) onBack() },
+         bottomPadding = MeloXBottomContentClearance,
+-        actions = if (!running) null else {
++        actions = if (!running || transferring) null else {
+             {
+                 MeloXGlassButton(onClick = { task?.cancel(); stopped = true }, enabled = !stopped) {
+                     Text(stringResource(R.string.playlist_migration_stop))
+@@ -113,6 +158,26 @@
+     ) {
+         item {
+             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
++                MeloXPreferenceGroup {
++                    MeloXPreferenceRow(
++                        title = "导出统一收藏快照",
++                        subtitle = "跨设备保存歌曲资料，不包含音频、账号凭据或本地文件",
++                        subtitleMaxLines = 3,
++                        onClick = if (running) null else { { exportLauncher.launch("MeloSnow-favorites.json") } },
++                        showTopSeparator = false,
++                    )
++                    MeloXPreferenceRow(
++                        title = "合并读入统一收藏",
++                        subtitle = "选择另一设备的快照；保留本机收藏，不同步删除",
++                        subtitleMaxLines = 3,
++                        onClick = if (running) null else { { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) } },
++                    )
++                }
++                if (transferring) {
++                    Text("正在处理资料库文件…", style = MaterialTheme.typography.bodyMedium)
++                    MeloXTaskProgress(null)
++                }
++                transferMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                 Text(stringResource(R.string.playlist_migration_explanation), style = MaterialTheme.typography.bodyMedium)
+                 MeloXGlassSelectionMenu(
+                     expanded = menuOpen,
+@@ -230,8 +295,10 @@
+         if (source != null) item {
+             Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                 if (running) {
+-                    Text(stringResource(R.string.playlist_migration_progress, results.size, total))
+-                    MeloXTaskProgress(if (total > 0) results.size.toFloat() / total else null)
++                    if (!transferring) {
++                        Text(stringResource(R.string.playlist_migration_progress, results.size, total))
++                        MeloXTaskProgress(if (total > 0) results.size.toFloat() / total else null)
++                    }
+                 } else {
+                     if (stopped) Text(stringResource(R.string.playlist_migration_stopped))
+                     val localPicker = picker
