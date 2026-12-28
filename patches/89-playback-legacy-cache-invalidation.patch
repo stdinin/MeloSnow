@@ -1,0 +1,134 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
+@@ -22,8 +22,9 @@
+ import com.lladlam.melox.core.music.provider.PlaybackAccountStore
+ import java.io.IOException
+ import java.util.LinkedHashMap
++import java.util.concurrent.ExecutionException
++import java.util.concurrent.TimeoutException
+ import java.util.concurrent.CompletableFuture
+-import java.util.concurrent.ConcurrentHashMap
+ import java.util.concurrent.TimeUnit
+ 
+ @OptIn(UnstableApi::class)
+@@ -43,6 +44,8 @@
+     private val thirdPartyResolver: ThirdPartyPlaybackResolver? = null,
+     /** 只拿到试听片段时的提示回调（透传给 provider 音轨解析器，由播放服务弹 toast）。 */
+     private val previewOnlyNotice: ((MusicTrack) -> Unit)? = null,
++    private val resolveNativeSource: (Long, MusicQuality) -> com.lladlam.melox.core.audio.NeteasePlaybackSource =
++        NeteaseQualityClient(cookieProvider = cookieProvider)::playbackSourceBlocking,
+ ) : ResolvingDataSource.Resolver {
+     private data class ResolveKey(
+         val songId: Long,
+@@ -74,7 +77,7 @@
+         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ResolveKey, ResolvedRequest>?): Boolean =
+             size > MAX_RESOLVED_URIS
+     }
+-    private val inFlight = ConcurrentHashMap<ResolveKey, CompletableFuture<ResolvedRequest>>()
++    private val inFlight = mutableMapOf<ResolveKey, CompletableFuture<ResolvedRequest>>()
+ 
+     /**
+      * 「音源不可用」短期冷却表。
+@@ -92,8 +95,6 @@
+         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ResolveKey, RecentFailure>?): Boolean =
+             size > MAX_RESOLVED_URIS
+     }
+-
+-    private val qualityClient = NeteaseQualityClient(cookieProvider = cookieProvider)
+ 
+     /** 第三方裁决的共享协调器：通道排序 + 打分统一在 [ThirdPartyFallbackCoordinator] 里完成。 */
+     private val thirdPartyCoordinator = ThirdPartyFallbackCoordinator(
+@@ -160,6 +161,7 @@
+         val songId = uri.lastPathSegment?.toLongOrNull() ?: return
+         val removed = synchronized(cacheLock) {
+             val keys = resolvedUris.entries.filter { it.key.songId == songId }.map { it.key }
++            inFlight.retirePlaybackTickets { it.songId == songId }
+             recentFailures.keys.removeIf { it.songId == songId }
+             keys.mapNotNull { key -> resolvedUris.remove(key) }
+         }
+@@ -181,16 +183,22 @@
+         localSourceProvider(songId)?.let { return ResolvedRequest(it, report = PlaybackAudioReport(local = true)) }
+         if (!providerPlaybackEnabled(MusicSource.Netease)) throw IOException("网易云播放接口暂不可用")
+         val key = resolveKey(songId, quality, cookieHeader, fallbackRequest)
+-        cached(key)?.let { return it }
+-        recentFailure(key)?.let { throw it }
+         val pending = CompletableFuture<ResolvedRequest>()
+-        val existing = inFlight.putIfAbsent(key, pending)
++        val existing = synchronized(cacheLock) {
++            cached(key)?.let { return it }
++            recentFailure(key)?.let { throw it }
++            inFlight.putIfAbsent(key, pending)
++        }
+         if (existing != null) {
+-            if (existing.isCompletedExceptionally) {
+-                inFlight.remove(key, existing)
+-            } else {
+-                return runCatching { existing.get(20L, TimeUnit.SECONDS) }
+-                    .getOrElse { throw IOException("Unable to resolve playback source", it.cause ?: it) }
++            return try {
++                existing.get(20L, TimeUnit.SECONDS)
++            } catch (error: InterruptedException) {
++                Thread.currentThread().interrupt()
++                throw IOException("Interrupted while waiting for playback", error)
++            } catch (error: TimeoutException) {
++                throw IOException("Timed out while waiting for playback", error)
++            } catch (error: ExecutionException) {
++                throw IOException("Unable to resolve playback source", error.cause ?: error)
+             }
+         }
+         return try {
+@@ -214,10 +222,7 @@
+                 null
+             }
+             val resolved = lxResolved ?: try {
+-                val source = qualityClient.playbackSourceBlocking(
+-                    songId = songId,
+-                    requestedQuality = quality,
+-                )
++                val source = resolveNativeSource(songId, quality)
+                 ResolvedRequest(
+                     uri = Uri.parse(source.url),
+                     report = PlaybackAudioReport(source.quality, source.bitrate, source.format),
+@@ -249,21 +254,22 @@
+                 }
+             }
+             synchronized(cacheLock) {
+-                recentFailures.remove(key)
+-                resolvedUris[key] = resolved
+-            }
+-            pending.complete(resolved)
++                inFlight.publishPlaybackTicket(key, pending, resolved) {
++                    recentFailures.remove(key)
++                    resolvedUris[key] = resolved
++                }
++            }
+             resolved
+         } catch (error: Throwable) {
+-            if (error.blocksPlaybackSource()) {
+-                synchronized(cacheLock) {
++            synchronized(cacheLock) {
++                if (inFlight[key] === pending && error.blocksPlaybackSource()) {
+                     recentFailures[key] = RecentFailure(error, System.currentTimeMillis())
+                 }
+-            }
+-            pending.completeExceptionally(error)
++                pending.completeExceptionally(error)
++            }
+             throw error
+         } finally {
+-            inFlight.remove(key, pending)
++            synchronized(cacheLock) { inFlight.remove(key, pending) }
+         }
+     }
+ 
+@@ -354,8 +360,8 @@
+         synchronized(cacheLock) {
+             resolvedUris.keys.removeAll { it.songId == songId }
+             recentFailures.keys.removeAll { it.songId == songId }
+-        }
+-        inFlight.keys.removeAll { it.songId == songId }
++            inFlight.retirePlaybackTickets { it.songId == songId }
++        }
+         Log.i(TAG, "Invalidated cached playback URL for song=$songId")
+     }
+ 
