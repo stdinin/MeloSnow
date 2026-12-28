@@ -34,6 +34,7 @@ jobs:
         with:
           packages: 'platform-tools'
       - run: sdkmanager "platforms;android-37.1" "build-tools;37.0.0" "ndk;29.0.14206865"
+      - run: bash tools/test-signing.sh
       - run: bash build.sh ${{ matrix.mode }}
       - name: Publish main debug APK with verified signer
         if: matrix.mode == 'debug' && github.ref == 'refs/heads/main'

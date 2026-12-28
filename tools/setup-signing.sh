@@ -40,5 +40,5 @@ fi
 # Set the pin first so a partly configured workflow fails closed.
 gh variable set MELOSNOW_SIGNER_SHA256 --repo "$repo" --body "$fingerprint"
 base64 -w0 "$store" | gh secret set MELOSNOW_SIGNING_KEYSTORE_B64 --repo "$repo"
-gh secret set MELOSNOW_SIGNING_PASSWORD --repo "$repo" < "$passfile"
+tr -d '\r\n' < "$passfile" | gh secret set MELOSNOW_SIGNING_PASSWORD --repo "$repo"
 printf 'Pinned signer: %s\nLocal key and password: %s\nBack up both securely; do not commit or share them.\n' "$fingerprint" "$dir"
