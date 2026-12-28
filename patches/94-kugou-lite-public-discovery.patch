@@ -1,0 +1,114 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouLiteProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouLiteProvider.kt
+@@ -59,9 +59,10 @@
+     PlaybackCapability,
+     HomeFeedCapability,
+     UserLibraryCapability,
+-    PlaylistCapability,
++    com.lladlam.melox.core.music.provider.PlaylistCatalogCapability,
++    com.lladlam.melox.core.music.provider.PagedPlaylistDiscovery,
+     PlaylistWriteCapability,
+-    RankingCapability,
++    com.lladlam.melox.core.music.provider.RankingCatalogCapability,
+     AlbumCapability,
+     ArtistCapability {
+     override val source: MusicSource = MusicSource.KugouLite
+@@ -89,6 +90,8 @@
+         onAuthExpired = onAuthExpired,
+     )
+ 
++    private val lxCatalog = LxKugouCatalog(httpClient, MusicSource.KugouLite, KugouLiteParsing::parseTrack)
++
+     private val guestCatalog = ReviewedGuestCatalog(context, ReviewedMigrationPackages.lite, {
+         sessionProvider().takeIf { !it.isLoggedIn && it.token.isBlank() && it.userId == 0L }
+     }) { LegacyKugouSearch.legacyTrack(LegacyKugouSearch.lite, it) }
+@@ -126,21 +129,22 @@
+         quality: AudioQualityTier,
+     ): PlaybackResolution = api.resolvePlayback(track, quality)
+ 
++    override suspend fun categories(): Map<String, Long> = lxCatalog.categories()
++
++    override suspend fun categoryPlaylists(id: Long): List<MusicPlaylistSummary> =
++        discoveryPlaylistPage(id, 1).items
++
++    override suspend fun discoveryPlaylistPage(id: Long?, page: Int): MusicPage<MusicPlaylistSummary> =
++        lxCatalog.specials(id, page)
++
++    override suspend fun playlists(page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
++        lxCatalog.specials(page = page)
++
+     override suspend fun homeFeed(
+         playlistLimit: Int,
+         newSongLimit: Int,
+         rankingLimit: Int,
+-    ): MusicHomeFeed {
+-        guestCatalog.home(playlistLimit, newSongLimit, rankingLimit)?.let { return it }
+-        val newSongs = runCatching { api.homeFeedNewSongs(newSongLimit) }.getOrDefault(emptyList())
+-        val playlists = runCatching { api.recommendedPlaylists(playlistLimit) }.getOrDefault(emptyList())
+-        val rankings = runCatching { api.rankings(rankingLimit) }.getOrDefault(emptyList())
+-        return MusicHomeFeed(
+-            recommendedPlaylists = playlists,
+-            newSongs = newSongs,
+-            rankings = rankings,
+-        )
+-    }
++    ): MusicHomeFeed = lxCatalog.home(playlistLimit, newSongLimit, rankingLimit)
+ 
+     private fun accountAt(expected: KugouSession): String? = expected.userId.toString()
+         .takeIf { expected.isLoggedIn && sessionProvider() == expected }
+@@ -169,7 +173,9 @@
+         playlist: MusicPlaylistSummary,
+         page: Int,
+         pageSize: Int,
+-    ): MusicPlaylistDetail = playlistDetailAt(playlist, page, pageSize, sessionProvider())
++    ): MusicPlaylistDetail =
++        if (playlist.id.value.startsWith(KG_PUBLIC)) lxCatalog.playlist(playlist, page, pageSize)
++        else playlistDetailAt(playlist, page, pageSize, sessionProvider())
+ 
+     private suspend fun playlistDetailAt(playlist: MusicPlaylistSummary, page: Int, pageSize: Int, expected: KugouSession): MusicPlaylistDetail {
+         val scope = playlist.privateLibraryScope
+@@ -193,26 +199,41 @@
+         api.addTrackToPlaylist(track, playlist)
+     }
+ 
++    override suspend fun rankings(page: Int, pageSize: Int): MusicPage<MusicRankingSummary> =
++        lxCatalog.charts(page, pageSize)
++
+     override suspend fun rankingTracks(
+         ranking: MusicRankingSummary,
+         page: Int,
+         pageSize: Int,
+     ): MusicPage<MusicTrack> =
+-        guestCatalog.rankingTracks(ranking, page, pageSize) ?: api.rankingTracks(ranking, page, pageSize)
++        lxCatalog.tracks("rank", ranking.id, page, pageSize)
+ 
+     override suspend fun albumDetail(
+         album: MusicAlbumSummary,
+         page: Int,
+         pageSize: Int,
+     ): MusicAlbumDetail =
+-        guestCatalog.albumDetail(album, page, pageSize) ?: api.albumDetail(album, page, pageSize)
++        if (album.id.value.toLongOrNull()?.let { it > 0L } == true) {
++            lxCatalog.tracks("album", album.id, page, pageSize).let { result ->
++                MusicAlbumDetail(album, result.items, result.total, result.hasMore)
++            }
++        } else {
++            guestCatalog.albumDetail(album, page, pageSize) ?: api.albumDetail(album, page, pageSize)
++        }
+ 
+     override suspend fun artistDetail(
+         artist: MusicArtistSummary,
+         page: Int,
+         pageSize: Int,
+     ): MusicArtistDetail =
+-        guestCatalog.artistDetail(artist, page, pageSize) ?: api.artistDetail(artist, page, pageSize)
++        if (artist.id.value.toLongOrNull()?.let { it > 0L } == true) {
++            lxCatalog.tracks("singer", artist.id, page, pageSize).let { result ->
++                MusicArtistDetail(artist, result.items, result.total, result.hasMore)
++            }
++        } else {
++            guestCatalog.artistDetail(artist, page, pageSize) ?: api.artistDetail(artist, page, pageSize)
++        }
+ 
+     suspend fun songDetail(track: MusicTrack): MusicTrack = api.songDetail(track)
+ 
