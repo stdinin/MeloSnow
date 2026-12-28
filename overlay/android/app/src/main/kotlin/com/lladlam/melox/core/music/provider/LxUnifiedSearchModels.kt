@@ -332,7 +332,8 @@ private fun isDuplicateRecording(
     // Distinct sub-version labels (e.g. different remixers or live venues) remain separate.
     if (group.version != LxTitleVersion.Original && group.versionLabel != versionLabel) return false
     // Conflicting recording codes always indicate distinct recordings.
-    if (group.isrc != null && isrc != null && group.isrc != isrc) return false
+    if (isrc != null && (group.isrc?.let { it != isrc } == true ||
+        group.alternates.any { lxRecordingCode(it.isrc)?.let { code -> code != isrc } == true })) return false
     if (group.baseTitle.isBlank() || group.baseTitle != baseTitle) return false
     if (group.artistSignature.isBlank() || group.artistSignature != artistSignature) return false
 
@@ -345,5 +346,20 @@ private fun isDuplicateRecording(
     val d2 = candidate.durationMs?.takeIf { it > 0L }
     if (d1 != null && d2 != null && kotlin.math.abs(d1 - d2) > 4_000L) return false
 
-    return true
+    // An exact recording code is stronger evidence than release metadata.
+    if (isrc != null && group.isrc == isrc) return true
+
+    // Without that evidence keep uncertain recordings visible rather than hide
+    // a different edit, re-recording, or live take with the same visible title.
+    if (d1 == null || d2 == null) return false
+    val firstAlbum = group.primary.album ?: return false
+    val secondAlbum = candidate.album ?: return false
+    val firstId = firstAlbum.id
+    val secondId = secondAlbum.id
+    if (firstId != null && secondId != null && firstId.sourceId == secondId.sourceId) {
+        return firstId == secondId
+    }
+    val firstName = normalizeDedupText(firstAlbum.name)
+    val secondName = normalizeDedupText(secondAlbum.name)
+    return firstName.isNotBlank() && firstName != "未知专辑" && firstName == secondName
 }
