@@ -1,0 +1,28 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
+@@ -2951,12 +2951,15 @@
+     //   不进 `detailPaneState.pages`（真机日志实测 `pages=0` 时屏幕已是歌单页）⇒
+     //   横屏顶部 tab 栏要靠这条计数通道才知道「有带返回键的子页」。
+     //   所有入口最终都走本函数 ⇒ 挂一处即全覆盖；用计数以兼容分栏时两个详情并存。
+-    DisposableEffect(Unit) {
++    val rightPane = LocalMeloXInDetailPane.current && LocalMeloXListDetail.current
++    if (!rightPane) DisposableEffect(Unit) {
+         MeloXNestedPageBus.enter()
+         onDispose { MeloXNestedPageBus.exit() }
+     }
+     val context = LocalContext.current
+     val detailWindow = rememberMeloXWindowInfo()
++    val twoTrackColumns = detailWindow.supportsTwoPane &&
++        (!rightPane || LocalDensity.current.fontScale <= 1.15f)
+     val appContext = context.applicationContext
+     val scope = rememberCoroutineScope()
+     val cache = remember(appContext) { NeteaseLibraryCache(appContext) }
+@@ -3913,7 +3916,7 @@
+             //   整页 display list 不被 42ms 节律置脏 ⇒ 拖列表不再被锁成 24fps 表现。
+             MeloXUiMotionRuntime.observeScrollForBackdropNudge(gridState)
+             LazyVerticalGrid(
+-                columns = GridCells.Fixed(if (detailWindow.supportsTwoPane) 2 else 1),
++                columns = GridCells.Fixed(if (twoTrackColumns) 2 else 1),
+                 modifier = Modifier
+                     .fillMaxSize()
+                     .zIndex(0f)
