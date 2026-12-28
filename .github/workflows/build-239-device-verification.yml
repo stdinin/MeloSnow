@@ -1,0 +1,82 @@
+name: Build 239 Android device verification
+on:
+  push:
+    branches: [qa/build-239-device-verification]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            upstream/melox/android/gradle/libs.versions.toml
+            upstream/melox/android/app/build.gradle.kts
+            upstream/melox/android/gradle/wrapper/gradle-wrapper.properties
+      - uses: android-actions/setup-android@v3
+      - name: Install isolated Android emulator
+        run: |
+          sdkmanager "platform-tools" "platforms;android-37.1" "build-tools;37.0.0" "ndk;29.0.14206865" "emulator" "system-images;android-35;google_apis;x86_64"
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          echo no | avdmanager create avd -n melosnow-qa-239 -k "system-images;android-35;google_apis;x86_64" --force
+          mkdir -p qa-results
+          nohup "$ANDROID_HOME/emulator/emulator" -avd melosnow-qa-239 -port 5554 -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect > qa-results/emulator.log 2>&1 < /dev/null &
+      - name: Run synthetic tests at the Xiaomi 13 window size
+        env:
+          GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4g'
+        run: |
+          timeout 120 adb -s emulator-5554 wait-for-device
+          timeout 180 bash -c 'until [[ $(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
+          adb -s emulator-5554 shell svc wifi disable
+          adb -s emulator-5554 shell svc data disable
+          adb -s emulator-5554 shell wm size 1080x2400
+          adb -s emulator-5554 shell wm density 440
+          bash tools/device-smoke.sh emulator-5554
+      - name: Re-run playback tests at the Redmi Pad Pro window size
+        if: always()
+        run: |
+          adb -s emulator-5554 shell pm path io.github.stdinin.melosnow.deviceqa.test | grep -q '^package:'
+          adb -s emulator-5554 shell wm size 1600x2560
+          adb -s emulator-5554 shell wm density 320
+          adb -s emulator-5554 shell settings put system accelerometer_rotation 0
+          adb -s emulator-5554 shell settings put system user_rotation 1
+          timeout 180 adb -s emulator-5554 shell am instrument -w -r \
+            -e class com.lladlam.melox.playback.LxPlaybackDeviceTest \
+            io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee qa-results/playback-tablet.log
+          grep -Eq '^OK \(4 tests\)' qa-results/playback-tablet.log
+      - name: Record portrait and landscape app startup
+        if: always()
+        run: |
+          app=io.github.stdinin.melosnow.deviceqa
+          component="$app/com.lladlam.melox.MainActivity"
+          adb -s emulator-5554 shell pm path "$app" | grep -q '^package:'
+          adb -s emulator-5554 shell pm grant "$app" android.permission.POST_NOTIFICATIONS || true
+          adb -s emulator-5554 shell am start -W -n "$component" | tee qa-results/tablet-launch.log
+          sleep 3
+          adb -s emulator-5554 shell dumpsys activity activities | grep mResumedActivity > qa-results/tablet-resumed.log || true
+          adb -s emulator-5554 exec-out screencap -p > qa-results/tablet-landscape.png
+          adb -s emulator-5554 shell settings put system user_rotation 0
+          sleep 2
+          adb -s emulator-5554 exec-out screencap -p > qa-results/tablet-portrait.png
+          adb -s emulator-5554 shell wm size 1080x2400
+          adb -s emulator-5554 shell wm density 440
+          sleep 2
+          adb -s emulator-5554 exec-out screencap -p > qa-results/phone-portrait.png
+          adb -s emulator-5554 shell logcat -d -s AndroidRuntime > qa-results/android-crashes.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: melosnow-239-device-evidence
+          path: |
+            qa-results/
+            .work/prepare/android/device-smoke.log
