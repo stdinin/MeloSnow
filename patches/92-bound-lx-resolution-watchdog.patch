@@ -1,0 +1,63 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
+@@ -217,7 +217,8 @@
+                         when (recovery) {
+                             LxStreamRecovery.Decision.Exhausted -> {
+                                 active.pause()
+-                                MeloXPlaybackNotice.show(this@MeloXPlaybackService, "音源缓冲超时，已停止自动重试")
++                                active.stop()
++                                MeloXPlaybackNotice.show(this@MeloXPlaybackService, "音源加载超时，已停止自动重试")
+                                 return
+                             }
+                             LxStreamRecovery.Decision.Retry, LxStreamRecovery.Decision.Wait -> {
+@@ -1852,7 +1853,11 @@
+         val item = active.currentMediaItem ?: return LxStreamRecovery.Decision.Unrelated
+         val uri = item.localConfiguration?.uri ?: return LxStreamRecovery.Decision.Unrelated
+         val recovery = playbackResolver.lxRecovery
+-        if (waitForResolution && recovery.isResolving(uri.toString())) return LxStreamRecovery.Decision.Wait
++        if (waitForResolution) when (recovery.lookup(uri.toString())) {
++            LxStreamRecovery.Lookup.Pending -> return LxStreamRecovery.Decision.Wait
++            LxStreamRecovery.Lookup.TimedOut -> return LxStreamRecovery.Decision.Exhausted
++            LxStreamRecovery.Lookup.Idle -> Unit
++        }
+         val decision = recovery.fail(uri.toString())
+         if (decision == LxStreamRecovery.Decision.Retry) {
+             val index = active.currentMediaItemIndex
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
+@@ -281,10 +281,10 @@
+ 
+     internal fun resolveDataSpec(dataSpec: DataSpec, purpose: MediaReadPurpose): DataSpec {
+         val uri = dataSpec.uri
+-        if (!purpose.publishesQuality || !isSongUri(uri) && !ProviderPlaybackResolver.isProviderTrackUri(uri)) {
++        val identity = uri.toString()
++        if (!purpose.publishesQuality || !isLxPlaybackLocator(uri) && lxRecovery.plan(identity) == LxRecoveryPlan.Initial) {
+             return resolveDataSpec(dataSpec, purpose, LxRecoveryPlan.Initial)
+         }
+-        val identity = uri.toString()
+         val recovery = lxRecovery.begin(identity)
+         return try {
+             resolveDataSpec(dataSpec, purpose, recovery)
+@@ -613,14 +613,17 @@
+             "netease:v$PLAYBACK_CACHE_VERSION:$songId:${quality.apiLevel}:" +
+                 "${cookieHeader.hashCode().toUInt().toString(16)}:${sourceIdentity.hashCode().toUInt().toString(16)}"
+ 
++        private fun isLxPlaybackLocator(uri: Uri): Boolean {
++            if (isSongUri(uri)) return true
++            if (!ProviderPlaybackResolver.isProviderTrackUri(uri)) return false
++            val source = uri.pathSegments.firstOrNull()?.let(com.lladlam.melox.core.music.model.SourceId::parse)
++            return MeloSnowLxPolicy.handles(source?.builtIn) || source?.value == "migu"
++        }
++
+         /** Only host-owned LX-compatible media locators carry this queue identity. */
+         internal fun withQueueSelection(uri: Uri, entryId: String?, quality: MusicQuality? = null): Uri {
++            if (!isLxPlaybackLocator(uri)) return uri
+             val legacySong = isSongUri(uri)
+-            if (!legacySong) {
+-                if (!ProviderPlaybackResolver.isProviderTrackUri(uri)) return uri
+-                val source = uri.pathSegments.firstOrNull()?.let(com.lladlam.melox.core.music.model.SourceId::parse)
+-                if (!MeloSnowLxPolicy.handles(source?.builtIn) && source?.value != "migu") return uri
+-            }
+             return uri.buildUpon().clearQuery().apply {
+                 for (name in uri.queryParameterNames) {
+                     if (name == ENTRY_QUERY || (legacySong && quality != null && name == QUALITY_QUERY)) continue

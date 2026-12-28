@@ -31,11 +31,11 @@ class LxStreamRecoveryTest {
     @Test fun waitsForNewResolutionAndRejectsLatePublicationFromThePreviousAttempt() {
         val state = LxStreamRecovery()
         val original = state.begin(queueEntry)
-        assertTrue(state.isResolving(queueEntry))
+        assertEquals(LxStreamRecovery.Lookup.Pending, state.lookup(queueEntry))
         assertEquals(LxStreamRecovery.Decision.Unrelated, state.fail(queueEntry))
         assertTrue(state.opened(queueEntry, original, jiexiang))
         state.finish(queueEntry)
-        assertFalse(state.isResolving(queueEntry))
+        assertEquals(LxStreamRecovery.Lookup.Idle, state.lookup(queueEntry))
 
         assertEquals(LxStreamRecovery.Decision.Retry, state.fail(queueEntry))
         assertFalse(state.opened(queueEntry, original, jiexiang))
@@ -59,6 +59,21 @@ class LxStreamRecoveryTest {
         state.finish(queueEntry)
         assertEquals(LxRecoveryPlan.Initial, state.plan(queueEntry))
         assertEquals(LxStreamRecovery.Decision.Retry, state.fail(duplicate))
+    }
+
+    @Test fun overlappingLookupsDoNotExtendTheWatchdogDeadline() {
+        var time = 0L
+        val state = LxStreamRecovery { time }
+        state.begin(queueEntry)
+        time += LX_RESOLUTION_GRACE_MS - 1
+        state.begin(queueEntry)
+        assertEquals(LxStreamRecovery.Lookup.Pending, state.lookup(queueEntry))
+        time++
+        assertEquals(LxStreamRecovery.Lookup.TimedOut, state.lookup(queueEntry))
+        state.finish(queueEntry)
+        assertEquals(LxStreamRecovery.Lookup.TimedOut, state.lookup(queueEntry))
+        state.finish(queueEntry)
+        assertEquals(LxStreamRecovery.Lookup.Idle, state.lookup(queueEntry))
     }
 
     @Test fun preservesBudgetAfterSwitchingFromScriptToNativePlayback() {

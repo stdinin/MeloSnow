@@ -24,7 +24,9 @@ internal data class LxRecoveryPlan(
 
 internal data class LxOpenedStream(val scriptId: String, val url: String)
 
-internal class LxStreamRecovery {
+internal const val LX_RESOLUTION_GRACE_MS = 45_000L
+
+internal class LxStreamRecovery(private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
     private data class Entry(
         val plan: LxRecoveryPlan,
         val stream: LxOpenedStream? = null,
@@ -34,21 +36,29 @@ internal class LxStreamRecovery {
     private val entries = object : LinkedHashMap<String, Entry>(64, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean = size > 64
     }
-    private val resolving = mutableMapOf<String, Int>()
+    private data class Resolution(val startedAt: Long, val callers: Int = 1)
+
+    private val resolving = mutableMapOf<String, Resolution>()
 
     enum class Decision { Retry, Wait, Exhausted, Unrelated }
+    enum class Lookup { Idle, Pending, TimedOut }
 
     @Synchronized fun begin(uri: String): LxRecoveryPlan {
-        resolving[uri] = (resolving[uri] ?: 0) + 1
+        val current = resolving[uri]
+        resolving[uri] = current?.copy(callers = current.callers + 1) ?: Resolution(elapsedMs())
         return plan(uri)
     }
 
     @Synchronized fun finish(uri: String) {
-        val count = resolving[uri] ?: return
-        if (count == 1) resolving.remove(uri) else resolving[uri] = count - 1
+        val current = resolving[uri] ?: return
+        if (current.callers == 1) resolving.remove(uri)
+        else resolving[uri] = current.copy(callers = current.callers - 1)
     }
 
-    @Synchronized fun isResolving(uri: String): Boolean = uri in resolving
+    @Synchronized fun lookup(uri: String): Lookup {
+        val current = resolving[uri] ?: return Lookup.Idle
+        return if (elapsedMs() - current.startedAt < LX_RESOLUTION_GRACE_MS) Lookup.Pending else Lookup.TimedOut
+    }
 
     @Synchronized fun plan(uri: String): LxRecoveryPlan = entries[uri]?.plan ?: LxRecoveryPlan.Initial
 
