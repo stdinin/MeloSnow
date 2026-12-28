@@ -60,4 +60,47 @@ class LxWyCatalogTest {
         assertThrows(IOException::class.java) { c.search("test", 1, 1, 20) }
         assertThrows(IOException::class.java) { LxWyCatalog { _, _ -> JSONObject("""{"code":403}""") }.album(2) }
     }
+
+    @Test fun playlistsPageSupportsCategoryPaginationAndGuardsSinglePageCategories() {
+        var calls = 0
+        val c = LxWyCatalog { path, args ->
+            calls++
+            when (path) {
+                "/api/playlist/list" -> {
+                    val offset = args.getLong("offset")
+                    assertEquals("华语", args.getString("cat"))
+                    if (offset == 0L) {
+                        JSONObject("""{"code":200,"total":4,"more":true,"playlists":[{"id":101},{"id":102}]}""")
+                    } else {
+                        assertEquals(2L, offset)
+                        JSONObject("""{"code":200,"total":4,"more":false,"playlists":[{"id":103},{"id":104}]}""")
+                    }
+                }
+                "/api/toplist" -> JSONObject("""{"code":200,"list":[{"id":1}]}""")
+                "/api/search/chart/detail" -> JSONObject("""{"code":200,"data":{}}""")
+                else -> error(path)
+            }
+        }
+        val page1 = c.playlistsPage("华语", 1, 2)
+        assertEquals(2, page1.items.length())
+        assertEquals(4L, page1.total)
+        assertTrue(page1.hasMore)
+
+        val page2 = c.playlistsPage("华语", 2, 2)
+        assertEquals(2, page2.items.length())
+        assertFalse(page2.hasMore)
+
+        // Single-page categories never issue redundant network requests on page > 1.
+        val chartsP1 = c.playlistsPage("排行榜", 1, 20)
+        assertEquals(1, chartsP1.items.length())
+        assertFalse(chartsP1.hasMore)
+        val callsBeforePage2 = calls
+        val chartsP2 = c.playlistsPage("排行榜", 2, 20)
+        assertEquals(0, chartsP2.items.length())
+        assertFalse(chartsP2.hasMore)
+        assertEquals(callsBeforePage2, calls)
+
+        // Missing hotSearch itemList safely returns empty list.
+        assertTrue(c.hotSearch().isEmpty())
+    }
 }

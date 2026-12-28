@@ -1,0 +1,102 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/library/NeteaseLibraryClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/library/NeteaseLibraryClient.kt
+@@ -324,8 +324,25 @@
+     private val lxWy by lazy { com.lladlam.melox.core.network.NeteaseSearchClient(httpClient).lxWy }
+ 
+     suspend fun explorePlaylists(category: String, limit: Int = 50): List<NeteasePlaylistSummary> =
++        explorePlaylistsPage(category, page = 1, limit = limit).items
++
++    suspend fun explorePlaylistsPage(
++        category: String,
++        page: Int = 1,
++        limit: Int = 50,
++    ): com.lladlam.melox.core.music.model.MusicPage<NeteasePlaylistSummary> =
+         withContext(Dispatchers.IO) {
+-            parsePlaylists(lxWy.playlists(category, 1, limit.coerceIn(1, 200)))
++            val safePage = page.coerceAtLeast(1)
++            val safeLimit = limit.coerceIn(1, 200)
++            val raw = lxWy.playlistsPage(category, safePage, safeLimit)
++            val items = parsePlaylists(raw.items).distinctBy(NeteasePlaylistSummary::id)
++            com.lladlam.melox.core.music.model.MusicPage(
++                items = items,
++                page = safePage,
++                pageSize = safeLimit,
++                total = raw.total,
++                hasMore = raw.hasMore && items.isNotEmpty(),
++            )
+         }
+ 
+     suspend fun intelligenceModeSongs(seedSongId: Long, playlistId: Long): List<SearchSong> = withContext(Dispatchers.IO) {
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/MeloXDiscoveryScreens.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/MeloXDiscoveryScreens.kt
+@@ -2146,6 +2146,11 @@
+     var refreshing by remember { mutableStateOf(false) }
+     var refreshGeneration by remember(category, sonify) { mutableStateOf(0) }
+     var error by remember { mutableStateOf<String?>(null) }
++    val supportsPaging = category !in setOf("推荐歌单", "排行榜", "精品歌单", "播客")
++    var nextPage by remember(category, refreshGeneration, sonify) { mutableStateOf(2) }
++    var hasMore by remember(category, refreshGeneration, sonify) { mutableStateOf(supportsPaging) }
++    var loadingMore by remember(category, refreshGeneration, sonify) { mutableStateOf(false) }
++    var loadMoreRequest by remember(category, refreshGeneration, sonify) { mutableStateOf(0) }
+     var selectedCollection by rememberSaveable(stateSaver = DiscoveryCollectionSaver) { mutableStateOf<DiscoveryCollection?>(null) }
+     // 见 NeteaseHomeDataScreen：内容保留到退出过渡结束，返回时封面才能 morph 回卡片。
+     var overlayCollection by remember { mutableStateOf(selectedCollection) }
+@@ -2158,7 +2163,7 @@
+         val key = if (category == "推荐歌单") recommendationKey else category
+         if (showCached != null) cache.loadExplore(key)?.let(showCached)
+         return cache.loadOrRefreshExplore(key, forceRefresh) {
+-            NeteaseLibraryClient({ cookie }).explorePlaylists(category)
++            NeteaseLibraryClient({ "" }).explorePlaylists(category)
+         }
+     }
+ 
+@@ -2175,7 +2180,9 @@
+             val playlists = load(requested, forceRefresh = refreshGeneration > 0) { cached ->
+                 collections = cached.map { DiscoveryCollection.Netease(it) }
+             }
+-            collections = playlists.map { DiscoveryCollection.Netease(it) }
++            collections = playlists.distinctBy { it.id }.map { DiscoveryCollection.Netease(it) }
++            nextPage = 2
++            hasMore = supportsPaging && playlists.isNotEmpty()
+         } catch (failure: CancellationException) {
+             throw failure
+         } catch (failure: Exception) {
+@@ -2185,6 +2192,27 @@
+         }
+     }
+ 
++    LaunchedEffect(category, refreshGeneration, loadMoreRequest, sonify) {
++        if (sonify || !supportsPaging || loadMoreRequest == 0) return@LaunchedEffect
++        val requested = category
++        val pageToLoad = nextPage
++        loadingMore = true
++        try {
++            val page = NeteaseLibraryClient({ "" }).explorePlaylistsPage(requested, page = pageToLoad, limit = 50)
++            val appended = (collections + page.items.map { DiscoveryCollection.Netease(it) }).distinctBy { it.key }
++            val advanced = appended.size > collections.size
++            collections = appended
++            nextPage = pageToLoad + 1
++            hasMore = page.hasMore && advanced && pageToLoad < 100
++        } catch (failure: CancellationException) {
++            throw failure
++        } catch (_: Exception) {
++            // Keep existing items on pagination error; user can scroll/trigger loadMore again.
++        } finally {
++            loadingMore = false
++        }
++    }
++
+     SharedTransitionLayout(Modifier.fillMaxSize()) {
+         val sharedScope = this
+         // ── 2026-12-16：AM（Sonify）外观发现页也走「点卡片 → 铺满全屏」──────────────
+@@ -2302,6 +2330,10 @@
+                 refreshing = refreshing,
+                 error = error,
+                 onRefresh = { if (!refreshing) refreshGeneration++ },
++                onLoadMore = if (supportsPaging && hasMore && !refreshing && collections.isNotEmpty()) {
++                    { if (!loadingMore) loadMoreRequest++ }
++                } else null,
++                loadingMore = loadingMore,
+                 showPodcast = category == "播客",
+                 onCollection = {
+                     onDetailSelected()

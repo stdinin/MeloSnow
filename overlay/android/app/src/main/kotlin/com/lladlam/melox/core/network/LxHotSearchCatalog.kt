@@ -5,8 +5,10 @@ import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 // LX Mobile c7ea485 and LX Desktop 84b4638, musicSdk/{tx,kw,kg,mg}/hotSearch.js (Apache-2.0).
@@ -14,7 +16,34 @@ internal class LxHotSearchCatalog(
     private val http: OkHttpClient = OkHttpClient.Builder().cookieJar(CookieJar.NO_COOKIES)
         .followRedirects(false).followSslRedirects(false).callTimeout(8, TimeUnit.SECONDS).build(),
     private val qq: suspend (JSONObject) -> JSONObject = qqPublicTransport(http),
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
 ) {
+    private data class CacheEntry(val words: List<String>, val fetchedAtMs: Long)
+
+    private val cache = ConcurrentHashMap<String, CacheEntry>()
+
+    suspend fun cached(
+        key: String,
+        forceRefresh: Boolean = false,
+        load: suspend () -> List<String>,
+    ): List<String> {
+        val now = clock()
+        if (!forceRefresh && cacheTtlMs > 0L) {
+            val hit = cache[key]
+            if (hit != null && now - hit.fetchedAtMs < cacheTtlMs) return hit.words
+        }
+        val fresh = load()
+        if (fresh.isNotEmpty() && cacheTtlMs > 0L) {
+            cache[key] = CacheEntry(fresh, clock())
+        }
+        return fresh
+    }
+
+    fun clearCache() {
+        cache.clear()
+    }
+
     suspend fun qq(): List<String> {
         val comm = JSONObject().put("ct", "19").put("cv", "1803").put("guid", "0").put("patch", "118")
             .put("psrf_access_token_expiresAt", 0).put("psrf_qqaccess_token", "").put("psrf_qqopenid", "")
@@ -24,9 +53,10 @@ internal class LxHotSearchCatalog(
             .put("module", "tencent_musicsoso_hotkey.HotkeyService")
             .put("param", JSONObject().put("search_id", "").put("uin", 0))
         val root = qq(JSONObject().put("comm", comm).put("hotkey", hotkey))
-        val result = root.getJSONObject("hotkey")
+        val result = root.optJSONObject("hotkey") ?: throw IOException("QQ 音乐热搜响应缺少 hotkey")
         if (root.optInt("code", -1) != 0 || result.optInt("code", 0) != 0) throw IOException("QQ 音乐热搜请求失败")
-        return hotWords(result.getJSONObject("data").getJSONArray("vec_hotkey"), "query")
+        val rows = result.optJSONObject("data")?.optJSONArray("vec_hotkey") ?: return emptyList()
+        return hotWords(rows, "query")
     }
 
     suspend fun kuwo(): List<String> {
@@ -35,15 +65,17 @@ internal class LxHotSearchCatalog(
             "Dalvik/2.1.0 (Linux; U; Android 9;)",
         )
         if (root.optString("status") != "ok") throw IOException("酷我热搜请求失败")
-        return hotWords(root.getJSONArray("tagvalue"), "key")
+        val rows = root.optJSONArray("tagvalue") ?: return emptyList()
+        return hotWords(rows, "key")
     }
 
     suspend fun migu(): List<String> {
         val root = get("https://jadeite.migu.cn/music_search/v3/search/hotword")
         if (root.optString("code") != "000000") throw IOException("咪咕热搜请求失败")
-        val groups = root.getJSONObject("data").getJSONArray("hotwords")
+        val groups = root.optJSONObject("data")?.optJSONArray("hotwords") ?: return emptyList()
         if (groups.length() == 0) return emptyList()
-        return hotWords(groups.getJSONObject(0).getJSONArray("hotwordList"), "word", "song")
+        val rows = groups.optJSONObject(0)?.optJSONArray("hotwordList") ?: return emptyList()
+        return hotWords(rows, "word", "song")
     }
 
     suspend fun kugou(): List<String> {
@@ -58,7 +90,7 @@ internal class LxHotSearchCatalog(
             .header("kg-rc", "1").build()
         val root = read(request)
         if (root.optInt("errcode", -1) != 0) throw IOException("酷狗热搜请求失败")
-        val groups = root.getJSONObject("data").getJSONArray("list")
+        val groups = root.optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
         val words = JSONArray()
         for (index in 0 until groups.length()) {
             val keywords = groups.optJSONObject(index)?.optJSONArray("keywords") ?: continue
@@ -80,7 +112,16 @@ internal class LxHotSearchCatalog(
 
     private suspend fun read(request: Request): JSONObject = lxCatalogCall(http, request) { response ->
         if (!response.isSuccessful) throw IOException("热搜 HTTP ${response.code}")
-        JSONObject(response.body.byteStream().readBoundedBytes(LX_SONG_RESPONSE_LIMIT).toString(Charsets.UTF_8))
+        try {
+            JSONObject(response.body.byteStream().readBoundedBytes(LX_SONG_RESPONSE_LIMIT).toString(Charsets.UTF_8))
+        } catch (error: JSONException) {
+            throw IOException("热搜响应格式异常", error)
+        }
+    }
+
+    companion object {
+        const val DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000L
+        val shared: LxHotSearchCatalog by lazy { LxHotSearchCatalog() }
     }
 }
 

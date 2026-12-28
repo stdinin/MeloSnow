@@ -68,4 +68,74 @@ class LxHotSearchCatalogTest {
         assertTrue(catalog.kuwo().isEmpty())
         assertTrue(runCatching { catalog.kuwo() }.exceptionOrNull() is IOException)
     }
+
+    @Test
+    fun ttlCacheServesHitsExpiresOnClockAdvanceAndNeverCachesErrorsOrEmpty() = runBlocking {
+        var now = 1_000L
+        var calls = 0
+        val catalog = LxHotSearchCatalog(clock = { now }, cacheTtlMs = 60_000L)
+
+        // Non-empty result is cached within TTL.
+        val first = catalog.cached("wy") { calls++; listOf("Song A", "Song B") }
+        assertEquals(listOf("Song A", "Song B"), first)
+        assertEquals(1, calls)
+
+        now += 30_000L
+        val cachedHit = catalog.cached("wy") { calls++; listOf("Should Not Run") }
+        assertEquals(listOf("Song A", "Song B"), cachedHit)
+        assertEquals(1, calls)
+
+        // Force refresh bypasses warm cache.
+        val refreshed = catalog.cached("wy", forceRefresh = true) { calls++; listOf("Song C") }
+        assertEquals(listOf("Song C"), refreshed)
+        assertEquals(2, calls)
+
+        // Advancing past TTL triggers reload.
+        now += 61_000L
+        val expired = catalog.cached("wy") { calls++; listOf("Song D") }
+        assertEquals(listOf("Song D"), expired)
+        assertEquals(3, calls)
+
+        // Empty results and exceptions are never cached.
+        var emptyCalls = 0
+        assertTrue(catalog.cached("mg") { emptyCalls++; emptyList() }.isEmpty())
+        assertEquals(listOf("Recovered"), catalog.cached("mg") { emptyCalls++; listOf("Recovered") })
+        assertEquals(2, emptyCalls)
+
+        var failCalls = 0
+        assertTrue(runCatching {
+            catalog.cached("kw") { failCalls++; throw IOException("timeout") }
+        }.exceptionOrNull() is IOException)
+        assertEquals(listOf("Kuwo Ok"), catalog.cached("kw") { failCalls++; listOf("Kuwo Ok") })
+        assertEquals(2, failCalls)
+    }
+
+    @Test
+    fun malformedJsonAndMissingFieldsAreHandledSafelyAndKugouLiteMapsToKg() = runBlocking {
+        val malformedHttp = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body("{broken".toResponseBody()).build()
+        }.build()
+        val brokenCatalog = LxHotSearchCatalog(malformedHttp)
+        assertTrue(runCatching { brokenCatalog.migu() }.exceptionOrNull() is IOException)
+        assertTrue(runCatching { brokenCatalog.kugou() }.exceptionOrNull() is IOException)
+
+        val emptyMiguHttp = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body("""{"code":"000000","data":{}}""".toResponseBody()).build()
+        }.build()
+        assertTrue(LxHotSearchCatalog(emptyMiguHttp).migu().isEmpty())
+
+        assertEquals(
+            "kg",
+            com.lladlam.melox.ui.search.lxHotSearchCacheKey(
+                com.lladlam.melox.core.music.model.MusicSource.KugouLite,
+                migu = false,
+            ),
+        )
+        assertEquals(
+            "mg",
+            com.lladlam.melox.ui.search.lxHotSearchCacheKey(null, migu = true),
+        )
+    }
 }

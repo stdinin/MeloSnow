@@ -8,6 +8,12 @@ import org.json.JSONObject
 internal fun JSONObject.lxNeteaseText(key: String): String? =
     (opt(key) as? String)?.trim()?.takeIf(String::isNotEmpty)
 
+internal data class LxWyPlaylistPage(
+    val items: JSONArray,
+    val total: Long? = null,
+    val hasMore: Boolean = false,
+)
+
 /**
  * LX wy public-catalog adapter. Only the transport is supplied by the host.
  * No account, playback endpoint or third-party script sees these requests.
@@ -54,25 +60,42 @@ internal class LxWyCatalog(private val request: (String, JSONObject) -> JSONObje
 
     fun hotSearch(): List<String> {
         val data = read("/api/search/chart/detail", JSONObject().put("id", "HOT_SEARCH_SONG#@#"))
-            .getJSONObject("data")
-        return hotWords(data.getJSONArray("itemList"), "searchWord")
+            .optJSONObject("data") ?: return emptyList()
+        val list = data.optJSONArray("itemList") ?: return emptyList()
+        return hotWords(list, "searchWord")
     }
 
-    fun playlists(category: String, page: Int, size: Int): JSONArray {
+    fun playlistsPage(category: String, page: Int, size: Int): LxWyPlaylistPage {
         val args = window(page, size)
         val cat = category.trim().ifBlank { "全部" }
+        val singlePage = cat == "排行榜" || cat == "推荐歌单" || cat == "精品歌单"
+        if (singlePage && page > 1) return LxWyPlaylistPage(JSONArray(), total = null, hasMore = false)
         val response = when (cat) {
             "排行榜" -> read("/api/toplist", JSONObject())
             "推荐歌单" -> read("/api/personalized/playlist", args)
             "精品歌单" -> read("/api/playlist/highquality/list", args.put("cat", "全部").put("lasttime", 0))
             else -> read("/api/playlist/list", args.put("cat", cat).put("order", "hot"))
         }
-        return response.getJSONArray(when (cat) {
+        val key = when (cat) {
             "排行榜" -> "list"
             "推荐歌单" -> "result"
             else -> "playlists"
-        })
+        }
+        val items = response.optJSONArray(key) ?: JSONArray()
+        if (singlePage) {
+            return LxWyPlaylistPage(items, total = items.length().toLong(), hasMore = false)
+        }
+        val total = response.optLong("total", -1L).takeIf { it >= 0L }
+        val more = if (response.has("more")) {
+            response.optBoolean("more", false)
+        } else {
+            total?.let { page.toLong() * size < it } ?: (items.length() >= size)
+        }
+        return LxWyPlaylistPage(items, total = total, hasMore = items.length() > 0 && more)
     }
+
+    fun playlists(category: String, page: Int, size: Int): JSONArray =
+        playlistsPage(category, page, size).items
 
     fun playlist(id: Long): JSONObject {
         require(id > 0)

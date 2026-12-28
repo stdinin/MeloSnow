@@ -13,6 +13,7 @@ import com.lladlam.melox.core.network.NeteaseSearchClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 internal data class HotSearchSection(
     val words: List<String>,
@@ -21,24 +22,37 @@ internal data class HotSearchSection(
     val retry: () -> Unit,
 )
 
+internal fun lxHotSearchCacheKey(source: MusicSource?, migu: Boolean): String? = when {
+    migu -> "mg"
+    source == MusicSource.Netease -> "wy"
+    source == MusicSource.QQMusic -> "tx"
+    source == MusicSource.Kuwo -> "kw"
+    source == MusicSource.Kugou || source == MusicSource.KugouLite -> "kg"
+    else -> null
+}
+
 @Composable
 internal fun rememberLxHotSearch(source: MusicSource? = null, migu: Boolean = false): HotSearchSection? {
-    if (!migu && source !in setOf(MusicSource.Netease, MusicSource.QQMusic, MusicSource.Kuwo, MusicSource.Kugou)) return null
-    val catalog = remember { LxHotSearchCatalog() }
-    var words by remember(source, migu) { mutableStateOf<List<String>>(emptyList()) }
-    var failure by remember(source, migu) { mutableStateOf(false) }
-    var loading by remember(source, migu) { mutableStateOf(true) }
-    var retry by remember(source, migu) { mutableIntStateOf(0) }
-    LaunchedEffect(source, migu, retry) {
+    val cacheKey = lxHotSearchCacheKey(source, migu) ?: return null
+    val catalog = LxHotSearchCatalog.shared
+    var words by remember(cacheKey) { mutableStateOf<List<String>>(emptyList()) }
+    var failure by remember(cacheKey) { mutableStateOf(false) }
+    var loading by remember(cacheKey) { mutableStateOf(true) }
+    var retry by remember(cacheKey) { mutableIntStateOf(0) }
+    LaunchedEffect(cacheKey, retry) {
         loading = true
         failure = false
         try {
-            words = when {
-                migu -> catalog.migu()
-                source == MusicSource.Netease -> withContext(Dispatchers.IO) { NeteaseSearchClient().lxWy.hotSearch() }
-                source == MusicSource.QQMusic -> catalog.qq()
-                source == MusicSource.Kugou -> catalog.kugou()
-                else -> catalog.kuwo()
+            words = withTimeout(10_000L) {
+                catalog.cached(cacheKey, forceRefresh = retry > 0) {
+                    when (cacheKey) {
+                        "mg" -> catalog.migu()
+                        "wy" -> withContext(Dispatchers.IO) { NeteaseSearchClient().lxWy.hotSearch() }
+                        "tx" -> catalog.qq()
+                        "kg" -> catalog.kugou()
+                        else -> catalog.kuwo()
+                    }
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
