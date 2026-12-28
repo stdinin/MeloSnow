@@ -2,15 +2,22 @@ package com.lladlam.melox.playback
 
 import android.app.Instrumentation
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lladlam.melox.core.audio.MeloXPlaybackUnavailableException
 import com.lladlam.melox.core.audio.MusicQuality
@@ -18,6 +25,12 @@ import com.lladlam.melox.core.provider.lxuser.LxUserSourceStore
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CopyOnWriteArrayList
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -141,6 +154,94 @@ class LxPlaybackDeviceTest {
         }
     }
 
+    @Test fun media3RestartsAtTheSamePositionWithAnotherLxScriptAfterTwoExpiredLinks() {
+        val context = app
+        check(LxUserSourceStore.list(context).isEmpty()) { "Use a clean QA profile with no other LX sources." }
+        val installed = mutableListOf<String>()
+        val wav = File.createTempFile("melosnow-lx-restore-", ".wav", context.cacheDir)
+        writeSilentPcm(wav)
+        val bytes = wav.readBytes()
+        val requests = CopyOnWriteArrayList<String>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("qa.invalid", request.url.host)
+            val path = request.url.encodedPath
+            requests += path
+            val expired = path.startsWith("/expired")
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(if (expired) 410 else 200).message("fixture")
+                .body((if (expired) ByteArray(0) else bytes).toResponseBody("audio/wav".toMediaType()))
+                .build()
+        }.build()
+        fun install(name: String, handler: String) {
+            val script = """
+                /**
+                 * @name $name
+                 * @version 1
+                 */
+                var requests = 0;
+                lx.on("request", $handler);
+                lx.send("inited", { sources: { wy: {
+                    type: "music", actions: ["musicUrl"], qualitys: ["128k"]
+                } } });
+            """.trimIndent()
+            installed += LxUserSourceStore.import(context, script).id
+        }
+        val resolver = NeteasePlaybackResolver(lxUserPlayback = LxUserPlaybackResolver(context))
+        val first = item(111)
+        val second = item(222)
+        val uri = checkNotNull(first.localConfiguration?.uri).toString()
+        val sources = ResolvingDataSource.Factory(OkHttpDataSource.Factory(http), resolver)
+        val policy = object : DefaultLoadErrorHandlingPolicy() {
+            override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+                if (hasStaleLinkCause(info.exception)) C.TIME_UNSET else super.getRetryDelayMsFor(info)
+        }
+        var player: ExoPlayer? = null
+        val errors = CopyOnWriteArrayList<Int>()
+        try {
+            install("杰翔 QA missing", "() => Promise.reject(new Error('fixture song missing'))")
+            install("QA expiring", """({ info }) => {
+                if (String(info.musicInfo.songmid) !== '111') return Promise.reject(new Error('not found'));
+                requests++;
+                return 'https://qa.invalid/expired-' + requests + '.wav';
+            }""")
+            install("QA available", "() => ({ url: 'https://qa.invalid/good.wav', headers: { 'User-Agent': 'QA fixture' } })")
+            onMain(device) {
+                val active = ExoPlayer.Builder(context).setMediaSourceFactory(
+                    DefaultMediaSourceFactory(sources).setLoadErrorHandlingPolicy(policy),
+                ).build()
+                player = active
+                active.addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        errors += error.errorCode
+                        if (hasStaleLinkCause(error) && resolver.lxRecovery.fail(uri) == LxStreamRecovery.Decision.Retry) {
+                            val pos = active.currentPosition
+                            Handler(Looper.getMainLooper()).post { reopenLxStream(active, 0, pos) }
+                        }
+                    }
+                })
+                active.setMediaItems(listOf(first, second), 0, 2_000L)
+                active.prepare()
+                active.play()
+            }
+            val active = checkNotNull(player)
+            await(device, active, failOnPlayerError = false) { isPlaying && currentMediaItem?.mediaId == "111" }
+            onMain(device) {
+                assertEquals(2, active.mediaItemCount)
+                assertTrue("Recovery must retain the initial seek position", active.currentPosition >= 2_000L)
+                active.seekToNextMediaItem()
+            }
+            await(device, active) { isPlaying && currentMediaItem?.mediaId == "222" }
+            assertEquals(2, errors.size)
+            assertEquals(listOf("/expired-1.wav", "/expired-2.wav"), requests.filter { it.startsWith("/expired") })
+            assertTrue("/good.wav" in requests)
+        } finally {
+            onMain(device) { player?.release() }
+            installed.forEach { LxUserSourceStore.remove(context, it) }
+            wav.delete()
+        }
+    }
+
     private fun item(id: Long): MediaItem = MediaItem.Builder().setMediaId(id.toString())
         .setUri(NeteasePlaybackResolver.uriForSong(id, MusicQuality.Standard)).build()
 
@@ -150,12 +251,17 @@ class LxPlaybackDeviceTest {
         failure?.let { throw it }
     }
 
-    private fun await(instrumentation: Instrumentation, player: ExoPlayer, ready: ExoPlayer.() -> Boolean) {
+    private fun await(
+        instrumentation: Instrumentation,
+        player: ExoPlayer,
+        failOnPlayerError: Boolean = true,
+        ready: ExoPlayer.() -> Boolean,
+    ) {
         val deadline = SystemClock.elapsedRealtime() + 10_000
         while (SystemClock.elapsedRealtime() < deadline) {
             var reached = false
             onMain(instrumentation) {
-                player.playerError?.let { throw it }
+                if (failOnPlayerError) player.playerError?.let { throw it }
                 reached = player.ready()
             }
             if (reached) return

@@ -81,7 +81,12 @@ internal fun lxNegotiatedQualities(requested: String, negotiate: (String) -> Str
 }
 
 /** Coalesce only identical musicInfo inputs. A pending ID-only lookup must not suppress a richer match. */
-internal data class LxRequestKey(val track: MusicTrack, val quality: AudioQualityTier, val scripts: String)
+internal data class LxRequestKey(
+    val track: MusicTrack,
+    val quality: AudioQualityTier,
+    val scripts: String,
+    val recovery: LxRecoveryPlan = LxRecoveryPlan.Initial,
+)
 
 /** Small bounded negative cache. Never persist signed URLs or wall-clock timestamps. */
 internal class LxFailedLinks(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }) {

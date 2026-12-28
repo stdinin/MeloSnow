@@ -1,0 +1,140 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
+@@ -197,6 +197,7 @@
+     private var lastObservedPlayingMediaId: String? = null
+     private var lastObservedPlayingPosMs = C.TIME_UNSET
+     private var lastObservedPlayingAdvanceAtMs = 0L
++    private var lxRecoveryItemUri: android.net.Uri? = null
+     private var stallWatchdogScheduled = false
+     private val stallWatchdog = object : Runnable {
+         override fun run() {
+@@ -212,7 +213,21 @@
+                     if (elapsed >= STALL_BUFFERING_TIMEOUT_MS) {
+                         Log.w(TAG, "Playback stalled in STATE_BUFFERING for ${elapsed}ms, attempting seamless recovery")
+                         bufferingStartedAtRealtimeMs = 0L
+-                        if (attemptPlaybackRecovery(active, reason = "buffering_timeout", forceDisableOffload = false)) {
++                        val recovery = recoverLxStream(active, waitForResolution = true)
++                        when (recovery) {
++                            LxStreamRecovery.Decision.Exhausted -> {
++                                active.pause()
++                                MeloXPlaybackNotice.show(this@MeloXPlaybackService, "音源缓冲超时，已停止自动重试")
++                                return
++                            }
++                            LxStreamRecovery.Decision.Retry, LxStreamRecovery.Decision.Wait -> {
++                                scheduleStallWatchdog()
++                                return
++                            }
++                            LxStreamRecovery.Decision.Unrelated -> Unit
++                        }
++                        if (MeloXNetworkAvailability.isOnline(this@MeloXPlaybackService) &&
++                            attemptPlaybackRecovery(active, reason = "buffering_timeout", forceDisableOffload = false)) {
+                             scheduleStallWatchdog()
+                             return
+                         }
+@@ -470,7 +485,11 @@
+             // 重开取流会 EOF / 403。重试策略已会在第一次重试前作废缓存，这里兜「重试也
+             // 失败」：作废缓存 + prepare() 原地重开，最多两次。否则播放器会停在错误态
+             // ——用户看到的就是「一拖进度条就无法继续播放」。
+-            if (active != null && retryStaleMeloxLink(active, error)) return
++            val lxRecovery = if (active != null && isLxStreamError(error)) recoverLxStream(active)
++                else LxStreamRecovery.Decision.Unrelated
++            if (lxRecovery == LxStreamRecovery.Decision.Retry || lxRecovery == LxStreamRecovery.Decision.Wait) return
++            if (lxRecovery == LxStreamRecovery.Decision.Unrelated && active != null &&
++                retryStaleMeloxLink(active, error)) return
+             // ── 无音源（VIP / 会员 / 版权 / 地区 / 拿不到链接）────────────────
+             // ⚠ 旧行为：**在线时什么都不做**，播放器就此卡在 STATE_IDLE + 错误态。
+             //   于是迷你栏滑过去后，`MeloXIOSMiniPlayer` 的 1.5s 兜底把内容弹回原来
+@@ -481,7 +500,8 @@
+             if (active == null || !isUnavailableSourceError(error)) {
+                 // 流媒体中途断流、URL 签名过期（HTTP 403/410）、EOF 或 Offload 异常：
+                 // 在线时优先自动刷新直链、清理截断缓存并从断点续播，最多重试 2 次。
+-                if (active != null && MeloXNetworkAvailability.isOnline(this@MeloXPlaybackService)) {
++                if (lxRecovery == LxStreamRecovery.Decision.Unrelated && active != null &&
++                    MeloXNetworkAvailability.isOnline(this@MeloXPlaybackService)) {
+                     val recovered = attemptPlaybackRecovery(
+                         active = active,
+                         reason = error.errorCodeName,
+@@ -618,6 +638,7 @@
+                 }
+             } else {
+                 cancelStallWatchdog()
++                bufferingStartedAtRealtimeMs = 0L
+                 player?.takeIf { !it.playWhenReady }?.let(::persistQueuePositionIfEnabled)
+             }
+             if (lanBarrier && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+@@ -670,6 +691,11 @@
+         }
+ 
+         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
++            val nextUri = mediaItem?.localConfiguration?.uri
++            if (nextUri != lxRecoveryItemUri && ::playbackResolver.isInitialized) {
++                lxRecoveryItemUri?.let { playbackResolver.lxRecovery.leave(it.toString()) }
++            }
++            lxRecoveryItemUri = nextUri
+             recommendationSeed = null
+             recommendationRetrySeed = null
+             recommendationRetryAfterRealtimeMs = 0L
+@@ -1192,6 +1218,7 @@
+                     invalidateLink = { url ->
+                         if (::playbackResolver.isInitialized) playbackResolver.invalidateCachedLink(url)
+                     },
++                    isLxLink = { url -> ::playbackResolver.isInitialized && playbackResolver.lxRecovery.isLxLink(url) },
+                 ),
+             )
+ 
+@@ -1810,6 +1837,37 @@
+         else -> false
+     }
+ 
++    private fun isLxStreamError(error: PlaybackException): Boolean {
++        if (hasPlaybackUnavailableCause(error) || isAudioTrackOrOffloadError(error)) return false
++        if (generateSequence<Throwable>(error) { it.cause }.take(8).any { it is Cache.CacheException }) return false
++        return hasStaleLinkCause(error) ||
++            error.errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
++            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
++            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
++    }
++
++    private fun recoverLxStream(active: ExoPlayer, waitForResolution: Boolean = false): LxStreamRecovery.Decision {
++        if (!::playbackResolver.isInitialized || !active.playWhenReady ||
++            !MeloXNetworkAvailability.isOnline(this)) return LxStreamRecovery.Decision.Unrelated
++        val item = active.currentMediaItem ?: return LxStreamRecovery.Decision.Unrelated
++        val uri = item.localConfiguration?.uri ?: return LxStreamRecovery.Decision.Unrelated
++        val recovery = playbackResolver.lxRecovery
++        if (waitForResolution && recovery.isResolving(uri.toString())) return LxStreamRecovery.Decision.Wait
++        val decision = recovery.fail(uri.toString())
++        if (decision == LxStreamRecovery.Decision.Retry) {
++            val index = active.currentMediaItemIndex
++            val entry = item.mediaMetadata.extras?.getString(PlaybackCommands.QUEUE_ENTRY_ID_KEY)
++            handler.post {
++                val current = active.currentMediaItem
++                if (player !== active || !active.playWhenReady || active.currentMediaItemIndex != index ||
++                    current?.localConfiguration?.uri != uri ||
++                    current.mediaMetadata.extras?.getString(PlaybackCommands.QUEUE_ENTRY_ID_KEY) != entry) return@post
++                reopenLxStream(active, index, active.currentPosition)
++            }
++        }
++        return decision
++    }
++
+     /**
+      * 播放中途断流/过期/卡死时的自动断点续播恢复：
+      * - 第 1 次：作废该曲目的 URL 缓存并从断点续播。只有明确的缓存错误才清理磁盘缓存；
+@@ -4213,11 +4271,15 @@
+ @OptIn(UnstableApi::class)
+ private class ProviderStaleLinkRetryPolicy(
+     private val invalidateLink: (String) -> Unit,
++    private val isLxLink: (String) -> Boolean,
+     private val defaultPolicy: LoadErrorHandlingPolicy = DefaultLoadErrorHandlingPolicy(),
+ ) : LoadErrorHandlingPolicy {
+     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+-        if (loadErrorInfo.errorCount <= 1 && hasStaleLinkCause(loadErrorInfo.exception)) {
+-            val dataSpec = loadErrorInfo.loadEventInfo.dataSpec
++        val staleLink = hasStaleLinkCause(loadErrorInfo.exception)
++        val dataSpec = loadErrorInfo.loadEventInfo.dataSpec
++        // Send an expired LX link to the service immediately so it can reopen at the same position.
++        if (staleLink && isLxLink(dataSpec.uri.toString())) return C.TIME_UNSET
++        if (loadErrorInfo.errorCount <= 1 && staleLink) {
+             // ① 直链本身：清掉 LRU 里这条解析结果，重跑选源链时不会原样取回。
+             invalidateLink(dataSpec.uri.toString())
+             // ② 必须在重试**开始之前**做：默认策略只是原样重开已解析好的 DataSpec，
