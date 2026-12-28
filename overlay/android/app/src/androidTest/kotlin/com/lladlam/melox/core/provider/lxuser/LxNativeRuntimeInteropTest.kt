@@ -87,4 +87,21 @@ class LxNativeRuntimeInteropTest {
             assertEquals("https://example.invalid/legacy", runtime.callAction("musicUrl", mapOf("source" to "kw")))
         }
     }
+
+    @Test fun abortSuppressesAResponseAlreadyQueuedForTheJsThread() {
+        val client = OkHttpClient.Builder().addInterceptor { error("No HTTP expected") }.build()
+        LxUserRuntime(client).use { runtime ->
+            runtime.load(LxUserScript("""
+                lx.on("request", () => new Promise(resolve => {
+                  let called = false
+                  const abort = lx.request("file:///qa", {}, () => { called = true })
+                  abort()
+                  setTimeout(() => resolve({ called }), 20)
+                }))
+                lx.send("inited", { sources: {local: {type: "music", actions: ["lyric"], qualitys: []}} })
+            """.trimIndent()))
+            val result = runtime.callAction("lyric", mapOf("source" to "local")) as Map<*, *>
+            assertEquals(false, result["called"])
+        }
+    }
 }

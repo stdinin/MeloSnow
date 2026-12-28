@@ -1,0 +1,96 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -97,6 +97,7 @@
+     private val closed = AtomicBoolean(false)
+ 
+     private data class HttpResponse(
++        val cancellation: LxHttpCancellation,
+         val callback: JSFunction,
+         val error: String?,
+         val result: Map<String, Any?>?,
+@@ -296,11 +297,8 @@
+             val url = args.getOrNull(0)?.toString().orEmpty()
+             val options = args.getOrNull(1)
+             val callback = args.getOrNull(2) as? JSFunction
+-            val callId = executeHttpRequest(url, options, callback)
+-            JSCallFunction {
+-                activeCalls.remove(callId)?.cancel()
+-                null
+-            }
++            val cancel = executeHttpRequest(url, options, callback)
++            JSCallFunction { cancel(); null }
+         })
+         lx.setProperty("on", JSCallFunction { args ->
+             val event = args.getOrNull(0)?.toString().orEmpty()
+@@ -521,12 +519,18 @@
+         return utils
+     }
+ 
+-    private fun executeHttpRequest(url: String, optionsValue: Any?, callback: JSFunction?): Int {
++    private fun executeHttpRequest(url: String, optionsValue: Any?, callback: JSFunction?): () -> Unit {
+         val callId = nextCallId++
+-        if (callback == null) return callId
++        val cancellation = LxHttpCancellation()
++        val cancel: () -> Unit = {
++            cancellation.cancel()
++            pendingHttpRequests.remove(callId)
++            synchronized(drainSignal) { drainSignal.notifyAll() }
++        }
++        if (callback == null) return cancel
+         if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+-            enqueueHttpResponse(HttpResponse(callback, "Unsupported URL scheme: $url", null, null))
+-            return callId
++            enqueueHttpResponse(HttpResponse(cancellation, callback, "Unsupported URL scheme: $url", null, null))
++            return cancel
+         }
+         val options = when (optionsValue) {
+             is QuickJSObject -> optionsValue.toMap()
+@@ -561,7 +565,7 @@
+         httpPool.execute {
+             var call: Call? = null
+             try {
+-                if (closed.get()) return@execute
++                if (closed.get() || cancellation.cancelled) return@execute
+                 val requestBuilder = Request.Builder().url(url)
+                 headers.forEach { (key, value) ->
+                     if (key != null && value != null) requestBuilder.addHeader(key.toString(), value.toString())
+@@ -608,6 +612,7 @@
+                 }
+                 call = httpClient.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+                     .newCall(requestBuilder.build())
++                if (!cancellation.attach(call::cancel)) return@execute
+                 activeCalls[callId] = call
+                 if (closed.get()) {
+                     call.cancel()
+@@ -633,19 +638,20 @@
+                         "url" to response.request.url.toString(),
+                         "ok" to response.isSuccessful,
+                     )
+-                    enqueueHttpResponse(HttpResponse(callback, null, result, parsedBody))
++                    enqueueHttpResponse(HttpResponse(cancellation, callback, null, result, parsedBody))
+                 }
+             } catch (error: Throwable) {
+                 if (call?.isCanceled() == true || closed.get()) return@execute
+                 Log.w(TAG, "LX HTTP failed error=${error.javaClass.simpleName}: ${error.message.safeLogMessage()}")
+-                enqueueHttpResponse(HttpResponse(callback, error.message ?: "request failed", null, null))
++                enqueueHttpResponse(HttpResponse(cancellation, callback, error.message ?: "request failed", null, null))
+             } finally {
++                cancellation.detach()
+                 call?.let { activeCalls.remove(callId, it) }
+                 pendingHttpRequests.remove(callId)
+                 synchronized(drainSignal) { drainSignal.notifyAll() }
+             }
+         }
+-        return callId
++        return cancel
+     }
+ 
+     private fun enqueueHttpResponse(response: HttpResponse) {
+@@ -661,6 +667,7 @@
+         }
+         while (true) {
+             val response = pendingHttpResponses.poll() ?: break
++            if (response.cancellation.cancelled) continue
+             if (response.error != null) {
+                 // LX hands scripts a real Error so `err.message` works.
+                 val error = runCatching {
