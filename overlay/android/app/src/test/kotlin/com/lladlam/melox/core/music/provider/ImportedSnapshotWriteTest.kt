@@ -19,4 +19,28 @@ class ImportedSnapshotWriteTest {
             confirmImportedLines("stale\n".reader().buffered(), emptySequence())
         }
     }
+
+    @Test fun snapshotEntriesRecoverAtomicBakBackupsAndIgnoreUncommittedNewFiles() {
+        val dir = kotlin.io.path.createTempDirectory("melosnow-snap-entries-").toFile()
+        try {
+            val baseOnly = "melosnow-import-" + "a".repeat(64)
+            val bakOnly = "melosnow-import-" + "b".repeat(64)
+            val both = "melosnow-import-" + "c".repeat(64)
+            val newOnly = "melosnow-import-" + "d".repeat(64)
+            java.io.File(dir, baseOnly).writeText("base")
+            java.io.File(dir, "$bakOnly.bak").writeText("backup")
+            java.io.File(dir, both).apply { writeText("base"); setLastModified(1_000L) }
+            java.io.File(dir, "$both.bak").apply { writeText("backup"); setLastModified(2_000L) }
+            java.io.File(dir, "$newOnly.new").writeText("partial")
+            java.io.File(dir, "pending-$baseOnly").writeText("checkpoint")
+            java.io.File(dir, "$bakOnly.bak.bak").writeText("invalid")
+
+            val found = snapshotEntries(dir, LibraryTransfer::playlistKey).associateBy { it.file.name }
+            assertEquals(setOf(baseOnly, bakOnly, both), found.keys)
+            assertEquals(java.io.File(dir, bakOnly), found.getValue(bakOnly).file)
+            assertEquals(2_000L, found.getValue(both).lastModified)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

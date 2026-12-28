@@ -171,4 +171,45 @@ EOF
   rm -rf "$temp/build/published"
 fi
 
+# 12. Upgrade compatibility diagnostics (OK, package mismatch, signature mismatch, downgrade)
+mkdir -p "$temp/compat-bt"
+cat > "$temp/compat-bt/apksigner" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+target=${@: -1}
+case "$(basename "$target")" in
+  *preview*) cert=$(printf '%064d' 5) ;;
+  *) cert=$MOCK_CERT ;;
+esac
+echo "Verifies"
+echo "Verified using v2 scheme (APK Signature Scheme v2): true"
+echo "Verified using v3 scheme (APK Signature Scheme v3): true"
+echo "V3.0 Signer: certificate SHA-256 digest: $cert"
+MOCK
+cat > "$temp/compat-bt/aapt" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+target=${@: -1}
+case "$(basename "$target")" in
+  old-v153.apk) echo "package: name='io.github.stdinin.melosnow.dev' versionCode='153' versionName='0.8.1'" ;;
+  new-v155.apk) echo "package: name='io.github.stdinin.melosnow.dev' versionCode='155' versionName='0.8.1'" ;;
+  preview-v175.apk) echo "package: name='io.github.stdinin.melosnow.dev' versionCode='175' versionName='0.8.1'" ;;
+  otherpkg-v155.apk) echo "package: name='io.github.stdinin.melosnow' versionCode='155' versionName='0.8.1'" ;;
+  *) exit 1 ;;
+esac
+MOCK
+chmod +x "$temp/compat-bt/apksigner" "$temp/compat-bt/aapt"
+for f in old-v153.apk new-v155.apk preview-v175.apk otherpkg-v155.apk; do
+  cp "$temp/build/debug/app-arm64-v8a-debug.apk" "$temp/build/$f"
+done
+export MELOSNOW_SIGNER_SHA256="$MOCK_CERT"
+bash tools/verify-upgrade-compat.sh --inspect "$temp/build/new-v155.apk" "$temp/compat-bt" | grep -q '^signer_kind=persistent$'
+bash tools/verify-upgrade-compat.sh "$temp/build/old-v153.apk" "$temp/build/new-v155.apk" "$temp/compat-bt" | grep -q '^verdict=OK_UPGRADE '
+rc=0; bash tools/verify-upgrade-compat.sh "$temp/build/old-v153.apk" "$temp/build/otherpkg-v155.apk" "$temp/compat-bt" >/dev/null || rc=$?
+[[ $rc == 10 ]]
+rc=0; bash tools/verify-upgrade-compat.sh "$temp/build/old-v153.apk" "$temp/build/preview-v175.apk" "$temp/compat-bt" >/dev/null || rc=$?
+[[ $rc == 11 ]]
+rc=0; bash tools/verify-upgrade-compat.sh "$temp/build/new-v155.apk" "$temp/build/old-v153.apk" "$temp/compat-bt" >/dev/null || rc=$?
+[[ $rc == 12 ]]
+
 echo 'Signing configuration regression passed.'

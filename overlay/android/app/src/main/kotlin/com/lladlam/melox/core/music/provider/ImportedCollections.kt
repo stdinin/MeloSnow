@@ -64,27 +64,26 @@ internal object ImportedCollections {
         lines.map(SavedCard::decode).toList()
     }
 
-    @Synchronized fun list(app: Context, kind: String) = dir(app).listFiles().orEmpty()
-        .filter { it.name.startsWith(kind + "-") && !it.name.contains('.') }
-        .sortedByDescending { it.lastModified() }
-        .flatMap { runCatching { read(it) }.getOrDefault(emptyList()) }.distinctBy { it.id }
+    @Synchronized fun list(app: Context, kind: String) = snapshotEntries(dir(app)) {
+        it.startsWith("$kind-") && LibraryTransfer.collectionKey(it)
+    }.sortedByDescending { it.lastModified }
+        .flatMap { runCatching { read(it.file) }.getOrDefault(emptyList()) }.distinctBy { it.id }
 
     // Merge by provider ID only inside a single account. Missing remote rows never remove local copies.
     internal fun merge(old: List<SavedCard>, incoming: List<SavedCard>) = (incoming + old).distinctBy { it.id }
 
     @Synchronized fun transferSnapshots(app: Context, rowLimit: Int, fileLimit: Int): List<TransferCollection> {
-        val files = dir(app).listFiles().orEmpty()
-            .filter { LibraryTransfer.collectionKey(it.name) }.sortedBy { it.name }
+        val files = snapshotEntries(dir(app), LibraryTransfer::collectionKey).sortedBy { it.file.name }
         require(files.size <= fileLimit)
         var remaining = rowLimit
         return files.map { entry ->
-            val rows = AtomicFile(entry).openRead().bufferedReader().useLines {
+            val rows = AtomicFile(entry.file).openRead().bufferedReader().useLines {
                 it.map { line ->
                     require(remaining-- > 0)
                     SavedCard.decode(line)
                 }.toList()
             }
-            TransferCollection(entry.name, rows)
+            TransferCollection(entry.file.name, rows)
         }
     }
 
