@@ -11,6 +11,9 @@ import com.lladlam.melox.core.network.LxTipSearch
 import com.lladlam.melox.core.network.MeloXHttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -250,6 +253,7 @@ class LxUnifiedSearchEngine(
                     suggestionFetcher(platform, normalized)
                 }
             } catch (_: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
                 emptyList()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -265,6 +269,7 @@ class LxUnifiedSearchEngine(
                 fallbackSearch(normalized)
             }.map(String::trim).filter(String::isNotBlank).distinct().take(maxItems)
         } catch (_: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
             emptyList()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -332,6 +337,7 @@ class LxUnifiedSearchEngine(
                         }
                         Result.success(result)
                     } catch (_: TimeoutCancellationException) {
+                        currentCoroutineContext().ensureActive()
                         Result.failure(LxSearchTimeoutException("${source.displayName} 搜索超时"))
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -422,6 +428,7 @@ class LxUnifiedSearchSession<T>(
 ) {
     private val activeToken = AtomicLong(0L)
     private val activeJob = AtomicReference<Job?>(null)
+    private val requestLock = Any()
 
     val currentToken: Long
         get() = activeToken.get()
@@ -435,26 +442,38 @@ class LxUnifiedSearchSession<T>(
         onResult: (T) -> Unit,
         onError: (Throwable) -> Unit = {},
     ): Long {
-        val token = activeToken.incrementAndGet()
-        activeJob.getAndSet(null)?.cancel()
-        val job = scope.launch {
-            try {
-                val result = block()
-                if (activeToken.get() == token) onResult(result)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                if (activeToken.get() == token) onError(error)
+        // Publish the new job before starting it: immediate dispatchers can
+        // invoke onResult synchronously and submit another request reentrantly.
+        val (token, job, previous) = synchronized(requestLock) {
+            val token = activeToken.incrementAndGet()
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val result = block()
+                    synchronized(requestLock) {
+                        if (activeToken.get() == token) onResult(result)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    synchronized(requestLock) {
+                        if (activeToken.get() == token) onError(error)
+                    }
+                }
             }
+            Triple(token, job, activeJob.getAndSet(job))
         }
-        activeJob.set(job)
+        previous?.cancel()
+        job.start()
         return token
     }
 
     /** Cancels any active request and invalidates pending completions. */
     fun cancel() {
-        activeToken.incrementAndGet()
-        activeJob.getAndSet(null)?.cancel()
+        val previous = synchronized(requestLock) {
+            activeToken.incrementAndGet()
+            activeJob.getAndSet(null)
+        }
+        previous?.cancel()
     }
 }
 
