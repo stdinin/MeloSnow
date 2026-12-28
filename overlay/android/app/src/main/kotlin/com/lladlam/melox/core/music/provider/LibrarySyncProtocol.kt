@@ -17,7 +17,7 @@ internal enum class LibraryEntityKind(val wireValue: String) {
     ARTIST("artist");
 
     companion object {
-        fun parse(value: String) = entries.firstOrNull { it.wireValue == value }
+        fun parse(value: String) = values().firstOrNull { it.wireValue == value }
             ?: error("不支持的同步数据类型")
     }
 }
