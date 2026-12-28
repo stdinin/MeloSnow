@@ -72,7 +72,7 @@ internal fun lxQqSongRows(root: JSONObject): Pair<JSONArray, Long> {
 }
 
 /** Retry business/format errors with a fresh request ID, at most three successful HTTP calls. */
-internal fun lxQqSearchResult(read: () -> JSONObject): JSONObject {
+internal inline fun lxQqSearchResult(read: () -> JSONObject): JSONObject {
     var failure: Exception? = null
     repeat(3) {
         // Transport/HTTP errors from read() are already handled by the shared retry layer.

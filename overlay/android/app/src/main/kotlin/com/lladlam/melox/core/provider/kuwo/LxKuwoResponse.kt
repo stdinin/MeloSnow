@@ -1,13 +1,15 @@
 package com.lladlam.melox.core.provider.kuwo
 
 import okhttp3.ResponseBody
+import com.lladlam.melox.core.network.LX_SONG_RESPONSE_LIMIT
+import com.lladlam.melox.core.network.readBoundedBytes
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 
 /** The public Kuwo catalog requests UTF-8, but its Content-Type may claim GB2312. */
 internal fun kwDecodePayload(body: ResponseBody): String = KuwoJsonNormalizer.normalize(
-    body.bytes().toString(Charsets.UTF_8).removePrefix("\uFEFF").trimStart(),
+    body.byteStream().readBoundedBytes(LX_SONG_RESPONSE_LIMIT).toString(Charsets.UTF_8).removePrefix("\uFEFF").trimStart(),
 )
 
 internal fun kwDecodeResponse(body: ResponseBody): JSONObject = JSONObject(kwDecodePayload(body))

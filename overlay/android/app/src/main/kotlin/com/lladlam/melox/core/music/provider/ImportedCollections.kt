@@ -81,17 +81,7 @@ internal object ImportedCollections {
         val updated = merge(previous, rows)
         if (updated == previous) return rows.size
         val dest = AtomicFile(path)
-        val out = dest.startWrite()
-        try {
-            val writer = out.bufferedWriter()
-            for (row in updated) writer.appendLine(row.encode())
-            writer.flush()
-            guard()
-            dest.finishWrite(out)
-        } catch (error: Throwable) {
-            dest.failWrite(out)
-            throw error
-        }
+        writeImportedLines(dest, { updated.asSequence().map(SavedCard::encode) }, guard)
         revisionState.intValue++
         return rows.size
     }

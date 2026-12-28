@@ -1,0 +1,28 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -346,7 +346,10 @@
+ /** Rank only eligible versions. Never reuse a different provider's identifier. */
+ internal fun lxRecordingMatch(source: MusicSource, target: MusicTrack, rows: List<MusicTrack>): MusicTrack? {
+     val code = lxRecordingCode(target.isrc)
+-    val artist = normalizeLxText(target.artists.firstOrNull()?.name.orEmpty())
++    fun credits(track: MusicTrack): Set<String> = track.artists.asSequence()
++        .map { normalizeLxText(it.name) }
++        .filter { it.isNotBlank() && it != "未知歌手" }.toSet()
++    val targetCredits = credits(target)
+     val album = normalizeLxText(target.album?.name.orEmpty())
+     val duration = target.durationMs?.takeIf { it > 0 }
+     return rows.asSequence().filter { row ->
+@@ -354,9 +357,10 @@
+             row.availability != TrackAvailability.Playable && row.availability != TrackAvailability.Unknown) return@filter false
+         val other = lxRecordingCode(row.isrc)
+         if (code != null && other != null && code != other) return@filter false
+-        val sameCredit = artist.isNotBlank() && artist != "未知歌手" &&
+-            row.artists.any { normalizeLxText(it.name) == artist }
+-        if (!sameCredit && (code == null || code != other)) return@filter false
++        // Same lead artist alone does not establish the same recording (duet vs solo,
++        // or a different featured artist). A verified ISRC may reconcile incomplete credits.
++        val sameRecording = code != null && code == other
++        if (!sameRecording && (targetCredits.isEmpty() || targetCredits != credits(row))) return@filter false
+         isSafeLxPlaybackMatch(target.title, target.artistText, duration, row)
+     }.minWithOrNull(compareByDescending<MusicTrack> { code != null && lxRecordingCode(it.isrc) == code }
+         .thenByDescending { album.isNotBlank() && normalizeLxText(it.album?.name.orEmpty()) == album }

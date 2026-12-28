@@ -43,4 +43,16 @@ class LxRecordingMatchTest {
         assertEquals(album, lxLocatorAlbum(target.id.sourceId, valid::get))
         assertNull(lxLocatorAlbum(target.id.sourceId) { null })
     }
+    @Test fun sameLeadDoesNotConfuseSoloDuetOrDifferentFeaturedArtist() {
+        val duet = target.copy(artists = listOf(MusicArtistRef(name = "Artist"), MusicArtistRef(name = "Guest")),
+            isrc = null)
+        val solo = candidate
+        val differentGuest = candidate.copy(artists = listOf(MusicArtistRef(name = "Artist"), MusicArtistRef(name = "Other")))
+        val reversed = candidate.copy(artists = duet.artists.reversed())
+        assertNull(lxRecordingMatch(source, duet, listOf(solo, differentGuest)))
+        assertEquals(reversed, lxRecordingMatch(source, duet, listOf(solo, differentGuest, reversed)))
+        // Exact standard recording identity may reconcile a provider's incomplete artist credits.
+        val exact = solo.copy(isrc = "USABC2212345")
+        assertEquals(exact, lxRecordingMatch(source, duet.copy(isrc = target.isrc), listOf(exact)))
+    }
 }

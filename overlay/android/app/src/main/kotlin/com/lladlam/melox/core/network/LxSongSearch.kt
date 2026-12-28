@@ -6,7 +6,13 @@ import com.lladlam.melox.core.provider.kuwo.kwDecodeResponse
 import com.lladlam.melox.core.provider.kuwo.kwSearchResult
 import com.lladlam.melox.core.provider.kuwo.kwSearchRows
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import okhttp3.CookieJar
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -16,24 +22,23 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+internal const val LX_SONG_RESPONSE_LIMIT = 8 * 1024 * 1024
+
 /** LX mobile musicSearch adapters. Never supply playback or library session clients here. */
 internal class LxSongSearch(client: OkHttpClient, private val platform: String) {
     private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false)
         .callTimeout(12, TimeUnit.SECONDS).build()
 
     suspend fun search(query: String, page: Int, size: Int, parse: (JSONObject) -> MusicTrack?): MusicPage<MusicTrack> =
-        runInterruptible(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             val index = page.coerceAtLeast(1)
             val limit = size.coerceIn(1, 50)
             val term = query.trim()
-            if (term.isEmpty()) return@runInterruptible MusicPage<MusicTrack>(emptyList(), index, limit, 0L)
-            fun readOnce(): JSONObject = http.newCall(lxSearchRequest(platform, term, index, limit)).execute().use {
-                if (!it.isSuccessful) throw IOException("LX $platform HTTP " + it.code)
-                if (platform == "kw") kwDecodeResponse(it.body) else JSONObject(it.body.string())
-            }
+            if (term.isEmpty()) return@withContext MusicPage<MusicTrack>(emptyList(), index, limit, 0L)
+            suspend fun readOnce(): JSONObject = executeSearch(lxSearchRequest(platform, term, index, limit))
             val response = when (platform) {
-                "kw" -> kwSearchResult(::readOnce)
-                "tx" -> lxQqSearchResult(::readOnce)
+                "kw" -> kwSearchResult { readOnce() }
+                "tx" -> lxQqSearchResult { readOnce() }
                 else -> readOnce()
             }
             val (rows, total, count) = lxSearchRows(platform, response)
@@ -41,6 +46,33 @@ internal class LxSongSearch(client: OkHttpClient, private val platform: String) 
             MusicPage(tracks, index, limit, total, count > 0 &&
                 (total?.let { index.toLong() * limit < it } ?: (count >= limit)))
         }
+
+    // Interrupting a worker thread does not reliably cancel an in-flight OkHttp call.
+    // Bind each request to its search coroutine, including retries on the same request path.
+    private suspend fun executeSearch(request: Request): JSONObject = suspendCancellableCoroutine { cont ->
+        val call = http.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val root = response.use {
+                        if (!cont.isActive) return
+                        if (!it.isSuccessful) throw IOException("LX $platform HTTP " + it.code)
+                        if (platform == "kw") kwDecodeResponse(it.body)
+                        else JSONObject(it.body.byteStream().readBoundedBytes(LX_SONG_RESPONSE_LIMIT).toString(Charsets.UTF_8))
+                    }
+                    if (cont.isActive) cont.resume(root)
+                } catch (error: Exception) {
+                    if (cont.isActive) cont.resumeWithException(error)
+                }
+            }
+        })
+    }
+
 }
 
 internal fun lxSearchRequest(platform: String, query: String, page: Int, limit: Int): Request {
