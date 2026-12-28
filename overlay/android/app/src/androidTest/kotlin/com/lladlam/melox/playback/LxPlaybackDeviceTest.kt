@@ -12,7 +12,7 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.platform.app.InstrumentationRegistry
-import com.lladlam.melox.core.audio.MeloXPlaybackUnavailableException
+import com.lladlam.melox.core.audio.NeteasePlaybackSource
 import com.lladlam.melox.core.audio.MusicQuality
 import com.lladlam.melox.core.provider.lxuser.LxUserSourceStore
 import java.io.File
@@ -50,6 +50,7 @@ class LxPlaybackDeviceTest {
             localSourceProvider = { local },
             thirdPartySourcesEnabled = { consent },
             lxUserPlayback = LxUserPlaybackResolver(context),
+            resolveNativeSource = { _, quality -> fixturePlayback("native", quality) },
         )
         val request = DataSpec.Builder()
             .setUri(NeteasePlaybackResolver.uriForSong(1, MusicQuality.Standard))
@@ -59,7 +60,7 @@ class LxPlaybackDeviceTest {
         try {
             assertEquals(local, resolver.resolveDataSpec(request).uri)
             local = null
-            assertThrows(MeloXPlaybackUnavailableException::class.java) { resolver.resolveDataSpec(request) }
+            assertEquals("https://example.invalid/native.wav", resolver.resolveDataSpec(request).uri.toString())
             consent = true
             install("QA malformed", 1, "() => ({ url: 'file:///qa-invalid.wav' })")
             val first = install("QA old", 1, """() => ({
@@ -80,7 +81,7 @@ class LxPlaybackDeviceTest {
             LxUserSourceStore.setEnabled(context, replacement, false)
             assertEquals(initial.uri, resolver.resolveDataSpec(request).uri)
             LxUserSourceStore.remove(context, first)
-            assertThrows(MeloXPlaybackUnavailableException::class.java) { resolver.resolveDataSpec(request) }
+            assertEquals("https://example.invalid/native.wav", resolver.resolveDataSpec(request).uri.toString())
         } finally {
             imported.forEach { LxUserSourceStore.remove(context, it) }
         }
@@ -135,11 +136,68 @@ class LxPlaybackDeviceTest {
                 player.play()
             }
             await(instrumentation, player) { isPlaying }
+
+            onMain(instrumentation) {
+                repeat(24) { index ->
+                    player.seekTo(index % 2, index * 100L)
+                }
+                player.seekTo(1, 2_400)
+            }
+            await(instrumentation, player) {
+                isPlaying && currentMediaItem?.mediaId == "2" && currentPosition >= 2_350
+            }
+
+            val seconds = (InstrumentationRegistry.getArguments().getString("lxSoakSeconds") ?: "0").toInt()
+            require(seconds in 0..1_800)
+            if (seconds > 0) {
+                val deadline = SystemClock.elapsedRealtime() + seconds * 1_000L
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    await(instrumentation, player) { isPlaying }
+                    Thread.sleep(1_000)
+                }
+                await(instrumentation, player) { isPlaying }
+            }
         } finally {
             onMain(instrumentation) { active?.release() }
             wav.delete()
         }
     }
+
+    @Test fun invalidatedLegacyRequestCannotRestoreAStaleUrl() {
+        app // Require the isolated QA package before resolving anything.
+        val started = java.util.concurrent.CountDownLatch(1)
+        val finishOld = java.util.concurrent.CountDownLatch(1)
+        val count = java.util.concurrent.atomic.AtomicInteger()
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val resolver = NeteasePlaybackResolver(thirdPartySourcesEnabled = { false }, resolveNativeSource = { _, quality ->
+            if (count.incrementAndGet() == 1) {
+                started.countDown()
+                check(finishOld.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                fixturePlayback("stale", quality)
+            } else fixturePlayback("fresh", quality)
+        })
+        val request = NeteasePlaybackResolver.uriForSong(1, MusicQuality.Standard)
+        try {
+            val old = executor.submit<Uri> { resolver.resolveSongUri(1, MusicQuality.Standard) }
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            resolver.invalidateMediaLink(request)
+            val fresh = resolver.resolveSongUri(1, MusicQuality.Standard)
+            assertEquals("https://example.invalid/fresh.wav", fresh.toString())
+            finishOld.countDown()
+            val error = assertThrows(java.util.concurrent.ExecutionException::class.java) {
+                old.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            assertTrue(error.cause is java.io.IOException)
+            assertEquals(fresh, resolver.resolveSongUri(1, MusicQuality.Standard))
+            assertEquals(2, count.get())
+        } finally {
+            finishOld.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    private fun fixturePlayback(name: String, quality: MusicQuality): NeteasePlaybackSource =
+        NeteasePlaybackSource("https://example.invalid/$name.wav", null, "wav", quality)
 
     private fun item(id: Long): MediaItem = MediaItem.Builder().setMediaId(id.toString())
         .setUri(NeteasePlaybackResolver.uriForSong(id, MusicQuality.Standard)).build()

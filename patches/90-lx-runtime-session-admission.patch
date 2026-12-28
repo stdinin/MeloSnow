@@ -1,0 +1,45 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -923,8 +923,7 @@
+     }
+ 
+     companion object {
+-        private val sessions = ConcurrentHashMap<String, LxUserRuntime>()
+-        private val sessionLock = Any()
++        private val sessions = LxRuntimeSessions<LxUserRuntime> { !it.closed.get() }
+         private val random = SecureRandom()
+         private val httpPool = Executors.newFixedThreadPool(4) { runnable ->
+             Thread(runnable, "melox-lx-http").apply { isDaemon = true }
+@@ -944,26 +943,12 @@
+          * their remote configuration during startup, so rebuilding the runtime
+          * for every song repeats that work and drops the initialized state.
+          */
+-        fun session(id: String, source: String): LxUserRuntime = synchronized(sessionLock) {
+-            sessions[id]?.takeUnless { it.closed.get() } ?: LxUserRuntime().also { runtime ->
+-                try {
+-                    runtime.load(LxUserScript(source))
+-                    sessions[id] = runtime
+-                } catch (error: Throwable) {
+-                    runtime.close()
+-                    throw error
+-                }
+-            }
+-        }
+-
+-        fun evict(id: String) {
+-            val runtime = synchronized(sessionLock) { sessions.remove(id) }
+-            runtime?.close()
+-        }
+-
+-        fun evictAll() {
+-            sessions.keys.toList().forEach(::evict)
+-        }
++        fun session(id: String, source: String): LxUserRuntime =
++            sessions.get(id, { LxUserRuntime() }) { it.load(LxUserScript(source)) }
++
++        fun evict(id: String) = sessions.evict(id)
++
++        fun evictAll() = sessions.evictAll()
+ 
+         private fun createContext(): QuickJSContext {
+             QuickJSLoader.init()

@@ -1,0 +1,193 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -532,86 +532,20 @@
+             enqueueHttpResponse(HttpResponse(cancellation, callback, "Unsupported URL scheme: $url", null, null))
+             return cancel
+         }
+-        val options = when (optionsValue) {
+-            is QuickJSObject -> optionsValue.toMap()
+-            is Map<*, *> -> optionsValue
+-            else -> emptyMap<String, Any?>()
+-        }
+-        val method = (options["method"] as? String)?.uppercase() ?: "GET"
+-        val headers = options["headers"].asHostMap().toMutableMap()
+-        val bodyValue = options["body"]
+-        val form = options["form"].asHostMap().takeIf { it.isNotEmpty() }
+-        val formData = options["formData"].asHostMap().takeIf { it.isNotEmpty() }
+-        val binary = options["binary"] == true
+-        if (!headers.keys.any { it?.toString().equals("Accept", ignoreCase = true) }) {
+-            headers["Accept"] = "application/json"
+-        }
+-        if (!headers.keys.any { it?.toString().equals("User-Agent", ignoreCase = true) }) {
+-            headers["User-Agent"] = LX_USER_AGENT
+-        }
+-        if (method == "POST" && !headers.keys.any { it?.toString().equals("Content-Type", ignoreCase = true) }) {
+-            headers["Content-Type"] = when {
+-                form != null -> "application/x-www-form-urlencoded"
+-                formData != null -> "multipart/form-data"
+-                bodyValue is ByteArray -> "application/octet-stream"
+-                else -> "application/json"
+-            }
+-        }
+-        val timeoutMs = (options["timeout"] as? Number)?.toLong()?.coerceIn(1_000L, 60_000L) ?: HTTP_TIMEOUT_MS
+-        Log.d(TAG, "http start endpoint=${url.toSafeEndpoint()} method=$method headers=${headers.keys.joinToString(",")} " +
+-            "form=${form != null} formData=${formData != null} binary=$binary body=${bodyValue != null} timeoutMs=$timeoutMs")
++        val prepared = try {
++            prepareHttpRequest(url, optionsValue)
++        } catch (error: Exception) {
++            enqueueHttpResponse(HttpResponse(cancellation, callback, error.message ?: "Invalid LX request", null, null))
++            return cancel
++        }
+ 
+         pendingHttpRequests.add(callId)
+         httpPool.execute {
+             var call: Call? = null
+             try {
+                 if (closed.get() || cancellation.cancelled) return@execute
+-                val requestBuilder = Request.Builder().url(url)
+-                headers.forEach { (key, value) ->
+-                    if (key != null && value != null) requestBuilder.addHeader(key.toString(), value.toString())
+-                }
+-                if (method != "GET" && method != "HEAD") {
+-                    val contentType = headers.entries.firstOrNull {
+-                        it.key?.toString().equals("Content-Type", ignoreCase = true)
+-                    }?.value?.toString().orEmpty()
+-                    val requestBody = when {
+-                        form != null -> form.entries
+-                            .filter { it.key != null && it.value != null }
+-                            .joinToString("&") {
+-                                java.net.URLEncoder.encode(it.key.toString(), Charsets.UTF_8) + "=" +
+-                                    java.net.URLEncoder.encode(it.value.toString(), Charsets.UTF_8)
+-                            }
+-                            .toRequestBody("application/x-www-form-urlencoded".toMediaType())
+-                        formData != null -> MultipartBody.Builder().setType(MultipartBody.FORM).apply {
+-                            formData.forEach { (key, value) ->
+-                                if (key == null || value == null) return@forEach
+-                                val bytes = bytes(value)
+-                                if (bytes.isNotEmpty() && value !is String) {
+-                                    addFormDataPart(key.toString(), "blob", bytes.toRequestBody("application/octet-stream".toMediaType()))
+-                                } else {
+-                                    addFormDataPart(key.toString(), value.toString())
+-                                }
+-                            }
+-                        }.build()
+-                        bodyValue is ByteArray -> bodyValue.toRequestBody(
+-                            contentType.substringBefore(";").ifBlank { "application/octet-stream" }.toMediaType(),
+-                        )
+-                        contentType.startsWith("application/json", ignoreCase = true) && bodyValue != null ->
+-                            (if (bodyValue is String) bodyValue else JSONObject(bodyValue.asHostMap()).toString())
+-                                .toRequestBody("application/json".toMediaType())
+-                        bodyValue is List<*> || bodyValue is QuickJSObject ->
+-                            bytes(bodyValue).toRequestBody(
+-                                contentType.substringBefore(";").ifBlank { "application/octet-stream" }.toMediaType(),
+-                            )
+-                        bodyValue is String -> bodyValue.toRequestBody(
+-                            contentType.substringBefore(";").ifBlank { "text/plain" }.toMediaType(),
+-                        )
+-                        else -> ByteArray(0).toRequestBody(null)
+-                    }
+-                    requestBuilder.method(method, requestBody)
+-                }
+-                call = httpClient.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+-                    .newCall(requestBuilder.build())
++                call = httpClient.newBuilder().callTimeout(prepared.timeoutMs, TimeUnit.MILLISECONDS).build()
++                    .newCall(prepared.request)
+                 if (!cancellation.attach(call::cancel)) return@execute
+                 activeCalls[callId] = call
+                 if (closed.get()) {
+@@ -621,7 +555,7 @@
+                 call.execute().use { response ->
+                     if (call.isCanceled()) return@execute
+                     val rawBytes = response.body.readLxResponseBytes()
+-                    val parsedBody: Any? = if (binary) rawBytes else parseResponseBody(rawBytes.toString(Charsets.UTF_8))
++                    val parsedBody: Any? = if (prepared.binary) rawBytes else parseResponseBody(rawBytes.toString(Charsets.UTF_8))
+                     Log.i(
+                         TAG,
+                         "LX HTTP status=${response.code} contentType=${response.header("Content-Type").orEmpty()} " +
+@@ -654,6 +588,86 @@
+         return cancel
+     }
+ 
++    private data class PreparedHttpRequest(val request: Request, val timeoutMs: Long, val binary: Boolean)
++
++    /** Resolve JS-backed objects on the context owner. The worker receives only an OkHttp request. */
++    private fun prepareHttpRequest(url: String, optionsValue: Any?): PreparedHttpRequest {
++        val options = when (optionsValue) {
++            is QuickJSObject -> optionsValue.toMap()
++            is Map<*, *> -> optionsValue
++            else -> emptyMap<String, Any?>()
++        }
++        val method = (options["method"] as? String)?.uppercase() ?: "GET"
++        val headers = options["headers"].asHostMap().toMutableMap()
++        val bodyValue = options["body"]
++        val form = options["form"].asHostMap().takeIf { it.isNotEmpty() }
++        val formData = options["formData"].asHostMap().takeIf { it.isNotEmpty() }
++        val binary = options["binary"] == true
++        if (!headers.keys.any { it?.toString().equals("Accept", ignoreCase = true) }) {
++            headers["Accept"] = "application/json"
++        }
++        if (!headers.keys.any { it?.toString().equals("User-Agent", ignoreCase = true) }) {
++            headers["User-Agent"] = LX_USER_AGENT
++        }
++        if (method == "POST" && !headers.keys.any { it?.toString().equals("Content-Type", ignoreCase = true) }) {
++            headers["Content-Type"] = when {
++                form != null -> "application/x-www-form-urlencoded"
++                formData != null -> "multipart/form-data"
++                bodyValue is ByteArray -> "application/octet-stream"
++                else -> "application/json"
++            }
++        }
++        val timeoutMs = (options["timeout"] as? Number)?.toLong()?.coerceIn(1_000L, 60_000L) ?: HTTP_TIMEOUT_MS
++        Log.d(TAG, "http start endpoint=${url.toSafeEndpoint()} method=$method headers=${headers.keys.joinToString(",")} " +
++            "form=${form != null} formData=${formData != null} binary=$binary body=${bodyValue != null} timeoutMs=$timeoutMs")
++
++        val requestBuilder = Request.Builder().url(url)
++        headers.forEach { (key, value) ->
++            if (key != null && value != null) requestBuilder.addHeader(key.toString(), value.toString())
++        }
++        if (method != "GET" && method != "HEAD") {
++            val contentType = headers.entries.firstOrNull {
++                it.key?.toString().equals("Content-Type", ignoreCase = true)
++            }?.value?.toString().orEmpty()
++            val requestBody = when {
++                form != null -> form.entries
++                    .filter { it.key != null && it.value != null }
++                    .joinToString("&") {
++                        java.net.URLEncoder.encode(it.key.toString(), Charsets.UTF_8) + "=" +
++                            java.net.URLEncoder.encode(it.value.toString(), Charsets.UTF_8)
++                    }
++                    .toRequestBody("application/x-www-form-urlencoded".toMediaType())
++                formData != null -> MultipartBody.Builder().setType(MultipartBody.FORM).apply {
++                    formData.forEach { (key, value) ->
++                        if (key == null || value == null) return@forEach
++                        val bytes = bytes(value)
++                        if (bytes.isNotEmpty() && value !is String) {
++                            addFormDataPart(key.toString(), "blob", bytes.toRequestBody("application/octet-stream".toMediaType()))
++                        } else {
++                            addFormDataPart(key.toString(), value.toString())
++                        }
++                    }
++                }.build()
++                bodyValue is ByteArray -> bodyValue.toRequestBody(
++                    contentType.substringBefore(";").ifBlank { "application/octet-stream" }.toMediaType(),
++                )
++                contentType.startsWith("application/json", ignoreCase = true) && bodyValue != null ->
++                    (if (bodyValue is String) bodyValue else JSONObject(bodyValue.asHostMap()).toString())
++                        .toRequestBody("application/json".toMediaType())
++                bodyValue is List<*> || bodyValue is QuickJSObject ->
++                    bytes(bodyValue).toRequestBody(
++                        contentType.substringBefore(";").ifBlank { "application/octet-stream" }.toMediaType(),
++                    )
++                bodyValue is String -> bodyValue.toRequestBody(
++                    contentType.substringBefore(";").ifBlank { "text/plain" }.toMediaType(),
++                )
++                else -> ByteArray(0).toRequestBody(null)
++            }
++            requestBuilder.method(method, requestBody)
++        }
++        return PreparedHttpRequest(requestBuilder.build(), timeoutMs, binary)
++    }
++
+     private fun enqueueHttpResponse(response: HttpResponse) {
+         if (closed.get()) return
+         pendingHttpResponses.add(response)

@@ -38,7 +38,8 @@ app=io.github.stdinin.melosnow.deviceqa
 "${device[@]}" install -r -t "${tests[0]}"
 classes=com.lladlam.melox.core.network.LxSongSearchDeviceTest,com.lladlam.melox.core.provider.lxuser.LxNativeRuntimeInteropTest,com.lladlam.melox.core.music.provider.ImportedSnapshotDeviceTest,com.lladlam.melox.core.music.provider.LibraryTransferDeviceTest,com.lladlam.melox.playback.LxPlaybackDeviceTest
 log="$PWD/device-smoke.log"
-"${device[@]}" shell am instrument -w -r -e class "$classes" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$log"
-grep -Eq '^OK \(7 tests\)' "$log"
+"${device[@]}" shell am instrument -w -r -e class "$classes" \
+    -e lxSoakSeconds "${MELOSNOW_LX_SOAK_SECONDS:-0}" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$log"
+grep -Eq '^OK \(14 tests\)' "$log"
 if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|INSTRUMENTATION_STATUS_CODE: -[12]' "$log"; then exit 1; fi
-echo "Seven synthetic Android device smoke tests passed. QA apps remain installed; normal MeloSnow data was not touched."
+echo "Fourteen synthetic Android device smoke tests passed. QA apps remain installed; normal MeloSnow data was not touched."
