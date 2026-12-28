@@ -1,0 +1,41 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
+@@ -98,14 +98,14 @@
+                     }
+                 }
+                 transferMessage = if (exporting) {
+-                    "已导出 ${report.tracks} 首收藏，跳过 ${report.skipped} 首非便携曲目"
++                    "已导出 ${report.tracks} 首收藏、${report.playlists} 个歌单、${report.cards} 项专辑/歌手；跳过 ${report.skipped} 项非便携数据"
+                 } else {
+-                    "已合并收藏，新增 ${report.tracks} 首；原有收藏保留"
++                    "已合并：新增 ${report.tracks} 首收藏、更新 ${report.playlists} 个歌单、新增 ${report.cards} 项专辑/歌手"
+                 }
+             } catch (cancelled: CancellationException) {
+                 throw cancelled
+             } catch (_: Exception) {
+-                transferMessage = "资料库文件操作失败。请确认文件完整、格式受支持且可访问后重试。"
++                transferMessage = "资料库文件操作失败。若已合并部分数据，可安全重试；请检查文件与设备存储。"
+             } finally {
+                 transferring = false
+                 task = null
+@@ -160,15 +160,15 @@
+             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                 MeloXPreferenceGroup {
+                     MeloXPreferenceRow(
+-                        title = "导出统一收藏快照",
+-                        subtitle = "跨设备保存歌曲资料，不包含音频、账号凭据或本地文件",
++                        title = "导出资料库快照",
++                        subtitle = "收藏、已导入歌单和收藏专辑/歌手。不包含音频、账号凭据或本地文件",
+                         subtitleMaxLines = 3,
+-                        onClick = if (running) null else { { exportLauncher.launch("MeloSnow-favorites.json") } },
++                        onClick = if (running) null else { { exportLauncher.launch("MeloSnow-library.json") } },
+                         showTopSeparator = false,
+                     )
+                     MeloXPreferenceRow(
+-                        title = "合并读入统一收藏",
+-                        subtitle = "选择另一设备的快照；保留本机收藏，不同步删除",
++                        title = "合并另一设备资料库",
++                        subtitle = "选择另一设备的快照；追加缺少的内容，保留本机资料，不同步删除",
+                         subtitleMaxLines = 3,
+                         onClick = if (running) null else { { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) } },
+                     )

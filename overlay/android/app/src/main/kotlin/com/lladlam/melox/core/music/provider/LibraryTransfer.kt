@@ -10,15 +10,30 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 
+internal data class TransferPlaylist(val key: String, val row: MusicPlaylistSummary, val tracks: List<MusicTrack>)
+internal data class TransferCollection(val key: String, val rows: List<SavedCard>)
+internal data class LibrarySnapshot(
+    val favorites: List<MusicTrack>,
+    val playlists: List<TransferPlaylist> = emptyList(),
+    val collections: List<TransferCollection> = emptyList(),
+)
+
 /** User-selected, metadata-only document. Never a session backup or a live-sync transport. */
 internal object LibraryTransfer {
-    private const val format = "melosnow-favorites"
+    private const val format = "melosnow-library"
+    private const val favoritesFormat = "melosnow-favorites"
     private const val version = 1
     private const val maxBytes = 16 * 1024 * 1024
-    private const val maxRows = 25_000
+    internal const val maxRows = 25_000
+    private const val maxFiles = 2_000
     private const val maxDepth = 32
+    private val playlistPattern = Regex("melosnow-import-[a-f0-9]{64}")
+    private val collectionPattern = Regex("(albums|artists)-melosnow-import-[a-f0-9]{64}")
 
-    data class Report(val tracks: Int, val skipped: Int = 0)
+    data class Report(val tracks: Int, val skipped: Int = 0, val playlists: Int = 0, val cards: Int = 0)
+
+    internal fun playlistKey(key: String) = playlistPattern.matches(key)
+    internal fun collectionKey(key: String) = collectionPattern.matches(key)
 
     // Local handles, private-server IDs and opaque plugin data are not portable.
     private fun portable(id: MusicResourceId): Boolean =
@@ -30,7 +45,7 @@ internal object LibraryTransfer {
         return track.copy(
             artists = track.artists.map { it.copy(id = it.id?.takeIf(::portable)) },
             album = track.album?.let { it.copy(id = it.id?.takeIf(::portable), artworkUrl = null) },
-            artworkUrl = null, // Avoid credential-bearing artwork URLs and untrusted image requests.
+            artworkUrl = null,
             availability = TrackAvailability.Unknown,
             providerMetadata = when (val meta = track.providerMetadata) {
                 is ProviderTrackMetadata.Local -> ProviderTrackMetadata.Empty
@@ -44,15 +59,68 @@ internal object LibraryTransfer {
         )
     }
 
-    internal fun encode(tracks: List<MusicTrack>): ByteArray {
-        require(tracks.size <= maxRows)
-        val rows = JSONArray()
-        tracks.mapNotNull(::portableTrack).forEach { rows.put(MeloXTrackJson.encode(it)) }
-        return JSONObject().put("format", format).put("version", version).put("favorites", rows)
-            .toString().toByteArray(Charsets.UTF_8).also { require(it.size <= maxBytes) }
+    internal fun playlistRow(meta: JSONObject): MusicPlaylistSummary {
+        val source = requireNotNull(SourceId.parse(meta.getString("source")))
+        return MusicPlaylistSummary(
+            MusicResourceId(source, meta.getString("id")),
+            meta.getString("title").also { require(it.isNotBlank()) },
+            artworkUrl = meta.opt("cover") as? String,
+            creatorName = meta.opt("creator") as? String,
+            description = meta.opt("description") as? String,
+            isEditable = false,
+            trackCount = meta.getInt("count"),
+        )
     }
 
-    internal fun decode(input: InputStream): List<MusicTrack> {
+    private fun portablePlaylist(list: TransferPlaylist): TransferPlaylist? {
+        require(playlistKey(list.key))
+        if (!portable(list.row.id) || list.tracks.any { !portable(it.id) }) return null
+        require(list.row.title.isNotBlank() && list.tracks.all { it.id.sourceId == list.row.id.sourceId })
+        val row = MusicPlaylistSummary(list.row.id, list.row.title, creatorName = list.row.creatorName,
+            description = list.row.description, isEditable = false, trackCount = list.tracks.size)
+        return list.copy(row = row, tracks = list.tracks.map { requireNotNull(portableTrack(it)) })
+    }
+
+    private fun portableCollection(collection: TransferCollection): TransferCollection? {
+        require(collectionKey(collection.key))
+        if (collection.rows.any { !portable(it.id) }) return null
+        require(collection.rows.all { it.name.isNotBlank() && it.id.sourceId == collection.rows.first().id.sourceId })
+        return collection.copy(rows = collection.rows.distinctBy { it.id }.map { it.copy(image = null) })
+    }
+
+    private fun portableSnapshot(snapshot: LibrarySnapshot): LibrarySnapshot {
+        require(snapshot.playlists.size + snapshot.collections.size <= maxFiles)
+        val total = snapshot.favorites.size.toLong() + snapshot.playlists.sumOf { it.tracks.size.toLong() } +
+            snapshot.collections.sumOf { it.rows.size.toLong() }
+        require(total <= maxRows)
+        require(snapshot.playlists.distinctBy { it.key }.size == snapshot.playlists.size)
+        require(snapshot.collections.distinctBy { it.key }.size == snapshot.collections.size)
+        return LibrarySnapshot(snapshot.favorites.mapNotNull(::portableTrack).distinctBy { it.id },
+            snapshot.playlists.mapNotNull(::portablePlaylist), snapshot.collections.mapNotNull(::portableCollection))
+    }
+
+    internal fun encode(tracks: List<MusicTrack>) = encodeSnapshot(LibrarySnapshot(tracks))
+
+    internal fun encodeSnapshot(snapshot: LibrarySnapshot): ByteArray {
+        val clean = portableSnapshot(snapshot)
+        fun tracks(rows: List<MusicTrack>) = JSONArray().also { array -> rows.forEach { array.put(MeloXTrackJson.encode(it)) } }
+        val playlists = JSONArray()
+        clean.playlists.forEach { list ->
+            playlists.put(JSONObject().put("key", list.key)
+                .put("header", ImportedPlaylists.header(list.row, list.tracks.size)).put("tracks", tracks(list.tracks)))
+        }
+        val collections = JSONArray()
+        clean.collections.forEach { group ->
+            val rows = JSONArray()
+            group.rows.forEach { rows.put(JSONObject(it.encode())) }
+            collections.put(JSONObject().put("key", group.key).put("rows", rows))
+        }
+        return JSONObject().put("format", format).put("version", version).put("favorites", tracks(clean.favorites))
+            .put("playlists", playlists).put("collections", collections).toString()
+            .toByteArray(Charsets.UTF_8).also { require(it.size <= maxBytes) }
+    }
+
+    private fun readDocument(input: InputStream): JSONObject {
         val bytes = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         while (true) {
@@ -68,6 +136,7 @@ internal object LibraryTransfer {
         var quoted = false
         var escape = false
         for (c in text) {
+            require(c != '\u0000')
             if (quoted) {
                 if (escape) escape = false
                 else if (c == '\\') escape = true
@@ -82,27 +151,71 @@ internal object LibraryTransfer {
         require(depth == 0 && !quoted)
         val parser = JSONTokener(text)
         val data = parser.nextValue() as? JSONObject ?: error("无效资料库文件")
-        require(parser.nextClean() == '\u0000' && data.getString("format") == format && data.get("version") == version)
-        val rows = data.getJSONArray("favorites")
-        require(rows.length() <= maxRows)
-        return (0 until rows.length()).map { index ->
-            val track = requireNotNull(MeloXTrackJson.decode(rows.getJSONObject(index))) { "无效曲目" }
-            requireNotNull(portableTrack(track)) { "不支持的曲目来源" }
-        }.distinctBy { it.id }
+        require(parser.nextClean() == '\u0000' && data.getString("format") in setOf(format, favoritesFormat) &&
+            data.get("version") == version)
+        return data
+    }
+
+    internal fun decode(input: InputStream) = decodeSnapshot(input).favorites
+
+    internal fun decodeSnapshot(input: InputStream): LibrarySnapshot {
+        val data = readDocument(input)
+        var remainingRows = maxRows
+        fun checkRows(rows: JSONArray) {
+            require(rows.length() <= remainingRows)
+            remainingRows -= rows.length()
+        }
+        fun tracks(rows: JSONArray): List<MusicTrack> {
+            checkRows(rows)
+            return (0 until rows.length()).map { index ->
+                val track = requireNotNull(MeloXTrackJson.decode(rows.getJSONObject(index))) { "无效曲目" }
+                requireNotNull(portableTrack(track)) { "不支持的曲目来源" }
+            }
+        }
+        val favorites = tracks(data.getJSONArray("favorites")).distinctBy { it.id }
+        if (data.getString("format") == favoritesFormat) return LibrarySnapshot(favorites)
+        val lists = data.getJSONArray("playlists")
+        val cards = data.getJSONArray("collections")
+        require(lists.length().toLong() + cards.length() <= maxFiles)
+        val playlists = (0 until lists.length()).map { index ->
+            val item = lists.getJSONObject(index)
+            val row = playlistRow(item.getJSONObject("header"))
+            val imported = tracks(item.getJSONArray("tracks"))
+            require(row.trackCount == imported.size)
+            requireNotNull(portablePlaylist(TransferPlaylist(item.getString("key"), row, imported)))
+        }
+        val collections = (0 until cards.length()).map { index ->
+            val item = cards.getJSONObject(index)
+            val rows = item.getJSONArray("rows")
+            checkRows(rows)
+            requireNotNull(portableCollection(TransferCollection(item.getString("key"),
+                (0 until rows.length()).map { SavedCard.decode(rows.getJSONObject(it).toString()) })))
+        }
+        require(playlists.distinctBy { it.key }.size == playlists.size && collections.distinctBy { it.key }.size == collections.size)
+        return LibrarySnapshot(favorites, playlists, collections)
     }
 
     fun export(app: Context, output: OutputStream): Report {
-        val tracks = MeloXUnifiedFavorites.tracks(app)
-        val content = encode(tracks)
-        val eligible = tracks.count { portable(it.id) }
-        output.write(content)
+        val favorites = MeloXUnifiedFavorites.tracks(app)
+        require(favorites.size <= maxRows)
+        val playlists = ImportedPlaylists.transferSnapshots(app, maxRows - favorites.size, maxFiles)
+        val collections = ImportedCollections.transferSnapshots(app,
+            maxRows - favorites.size - playlists.sumOf { it.tracks.size }, maxFiles - playlists.size)
+        val raw = LibrarySnapshot(favorites, playlists, collections)
+        val clean = portableSnapshot(raw)
+        output.write(encodeSnapshot(clean))
         output.flush()
-        return Report(eligible, tracks.size - eligible)
+        return Report(clean.favorites.size, favorites.size - clean.favorites.size + playlists.size - clean.playlists.size +
+            collections.size - clean.collections.size, clean.playlists.size, clean.collections.sumOf { it.rows.size })
     }
 
     fun restore(app: Context, input: InputStream): Report {
-        // Complete validation before writing the only data store.
-        val tracks = decode(input)
-        return Report(MeloXUnifiedFavorites.mergeTransfer(app, tracks))
+        // Complete structural validation before any write. Individual stores publish atomically;
+        // if a write fails midway, repeating this merge is safe (it is not a global transaction).
+        val incoming = decodeSnapshot(input)
+        val added = MeloXUnifiedFavorites.mergeTransfer(app, incoming.favorites)
+        val playlists = incoming.playlists.count { ImportedPlaylists.restoreTransfer(app, it) }
+        val cards = incoming.collections.sumOf { ImportedCollections.restoreTransfer(app, it) }
+        return Report(added, playlists = playlists, cards = cards)
     }
 }

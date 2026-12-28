@@ -121,6 +121,54 @@ internal object ImportedPlaylists {
     internal fun encodeTrack(track: MusicTrack): String =
         MeloXTrackJson.encode(track.copy(persistenceExtras = null)).toString()
 
+    /** Share only existing imported snapshots; never pending account operations. */
+    @Synchronized
+    fun transferSnapshots(app: Context, rowLimit: Int, fileLimit: Int): List<TransferPlaylist> {
+        val files = directory(app).listFiles().orEmpty()
+            .filter { LibraryTransfer.playlistKey(it.name) }.sortedBy { it.name }
+        require(files.size <= fileLimit)
+        var remaining = rowLimit
+        return files.map { entry ->
+            readTransferPlaylist(AtomicFile(entry), entry.name, remaining).also {
+                remaining -= it.tracks.size
+            }
+        }
+    }
+
+    private fun readTransferPlaylist(dest: AtomicFile, key: String, limit: Int): TransferPlaylist =
+        dest.openRead().bufferedReader().use { reader ->
+            val meta = JSONObject(requireNotNull(reader.readLine()))
+            val row = LibraryTransfer.playlistRow(meta)
+            val count = meta.getInt("count")
+            require(count in 0..limit)
+            val tracks = List(count) {
+                requireNotNull(MeloXTrackJson.decode(JSONObject(requireNotNull(reader.readLine()))))
+            }
+            require(reader.readLine() == null && tracks.all { it.id.sourceId == row.id.sourceId })
+            TransferPlaylist(key, row, tracks)
+        }
+
+    @Synchronized
+    fun restoreTransfer(app: Context, incoming: TransferPlaylist): Boolean {
+        require(LibraryTransfer.playlistKey(incoming.key))
+        val dest = file(app, incoming.key)
+        val old = try {
+            readTransferPlaylist(dest, incoming.key, LibraryTransfer.maxRows)
+        } catch (_: java.io.FileNotFoundException) { null }
+        // A key may be imported without a local account login, but it is never a write grant.
+        // Reject an inconsistent key instead of replacing another source's existing list.
+        require(old == null || old.row.id == incoming.row.id) { "歌单快照标识冲突" }
+        val row = old?.row ?: incoming.row
+        val tracks = appendMissingOccurrences(old?.tracks.orEmpty(), incoming.tracks)
+        if (old != null && tracks == old.tracks) return false
+        require(tracks.size <= LibraryTransfer.maxRows)
+        writeImportedLines(dest, {
+            sequenceOf(header(row, tracks.size).toString()) + tracks.asSequence().map(::encodeTrack)
+        })
+        revisionState.intValue++
+        return true
+    }
+
     @Synchronized
     fun save(app: Context, account: String, row: MusicPlaylistSummary, tracks: List<MusicTrack>, checkCurrent: () -> Unit) {
         checkCurrent()
@@ -169,4 +217,17 @@ internal suspend fun readImportPages(row: MusicPlaylistSummary, current: () -> B
         check(ids.isNotEmpty()) { "歌单分页中断，请重试" }
     }
     error("歌单页数超出本机导入上限")
+}
+
+
+/** Add only missing occurrences; keep the local metadata, order and intentional repeats. */
+internal fun appendMissingOccurrences(local: List<MusicTrack>, incoming: List<MusicTrack>): List<MusicTrack> {
+    val counts = local.groupingBy { it.id }.eachCount().toMutableMap()
+    return local + incoming.filter { track ->
+        val remaining = counts[track.id] ?: 0
+        if (remaining > 0) {
+            counts[track.id] = remaining - 1
+            false
+        } else true
+    }
 }

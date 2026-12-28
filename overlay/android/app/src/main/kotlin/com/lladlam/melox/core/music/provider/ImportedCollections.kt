@@ -72,6 +72,37 @@ internal object ImportedCollections {
     // Merge by provider ID only inside a single account. Missing remote rows never remove local copies.
     internal fun merge(old: List<SavedCard>, incoming: List<SavedCard>) = (incoming + old).distinctBy { it.id }
 
+    @Synchronized fun transferSnapshots(app: Context, rowLimit: Int, fileLimit: Int): List<TransferCollection> {
+        val files = dir(app).listFiles().orEmpty()
+            .filter { LibraryTransfer.collectionKey(it.name) }.sortedBy { it.name }
+        require(files.size <= fileLimit)
+        var remaining = rowLimit
+        return files.map { entry ->
+            val rows = AtomicFile(entry).openRead().bufferedReader().useLines {
+                it.map { line ->
+                    require(remaining-- > 0)
+                    SavedCard.decode(line)
+                }.toList()
+            }
+            TransferCollection(entry.name, rows)
+        }
+    }
+
+    @Synchronized fun restoreTransfer(app: Context, incoming: TransferCollection): Int {
+        require(LibraryTransfer.collectionKey(incoming.key))
+        if (incoming.rows.isEmpty()) return 0
+        val path = File(dir(app), incoming.key)
+        val previous = try { read(path) } catch (_: java.io.FileNotFoundException) { emptyList() }
+        val source = incoming.rows.first().id.sourceId
+        require((previous + incoming.rows).all { it.id.sourceId == source }) { "收藏快照标识冲突" }
+        val updated = (previous + incoming.rows).distinctBy { it.id }
+        if (updated == previous) return 0
+        require(updated.size <= LibraryTransfer.maxRows)
+        writeImportedLines(AtomicFile(path), { updated.asSequence().map(SavedCard::encode) })
+        revisionState.intValue++
+        return updated.size - previous.size
+    }
+
     @Synchronized fun save(app: Context, source: SourceId, owner: String, kind: String,
         rows: List<SavedCard>, guard: () -> Unit): Int {
         guard()
