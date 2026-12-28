@@ -133,6 +133,6 @@ adb devices
 bash tools/device-smoke.sh <设备序列号>
 ```
 
-构建要求与 Android CI 一致（JDK 17，SDK 37.1 / build-tools 37.0.0 / NDK 29.0.14206865）。脚本显式选择 ABI 和设备，安装前用 aapt 检查两个包名；使用独立 `io.github.stdinin.melosnow.deviceqa` 及其测试包，不卸载或覆盖正常安装。依次验证合成搜索响应、LX QuickJS JNI 回调/二进制缓冲、AtomicFile 收藏快照写入失败回滚。如果三个测试没有全部通过，返回非零退出码。输出日志位于 `.work/prepare/android/device-smoke.log`。设备测试包可能留在设备上，可手动卸载 QA 专用包。
+构建要求与 Android CI 一致（JDK 17，SDK 37.1 / build-tools 37.0.0 / NDK 29.0.14206865）。脚本显式选择 ABI 和设备，安装前用 aapt 检查两个包名；使用独立 `io.github.stdinin.melosnow.deviceqa` 及其测试包，不卸载或覆盖正常安装。依次验证合成搜索响应、LX QuickJS JNI 回调/二进制缓冲、AtomicFile 收藏快照写入失败回滚、资料库快照幂等合并与收藏设置保留。如果五个测试没有全部通过，返回非零退出码。输出日志位于 `.work/prepare/android/device-smoke.log`。设备测试包可能留在设备上，可手动卸载 QA 专用包。
 
 这些设备用例不请求真实歌曲、不导入真实账号，也不验证界面与线上音源。需要另行在 Xiaomi 13 和 Redmi Pad Pro 上按上面的真机待验收清单测试。当前开发环境未连接 Android 设备，不能将脚本准备完成等同于真机通过。
