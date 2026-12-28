@@ -57,6 +57,16 @@ jobs:
             -e class com.lladlam.melox.playback.LxPlaybackDeviceTest \
             io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee qa-results/playback-tablet.log
           grep -Eq '^OK \(4 tests\)' qa-results/playback-tablet.log
+      - name: Open tablet views and rotate during real MediaSession playback
+        if: always()
+        run: |
+          app=io.github.stdinin.melosnow.deviceqa
+          adb -s emulator-5554 shell pm path "$app.test" | grep -q '^package:'
+          adb -s emulator-5554 shell pm grant "$app" android.permission.POST_NOTIFICATIONS || true
+          timeout 180 adb -s emulator-5554 shell am instrument -w -r \
+            -e class com.lladlam.melox.playback.Build239TabletSmokeTest \
+            "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee qa-results/rotation-and-navigation.log
+          grep -Eq '^OK \(1 test\)' qa-results/rotation-and-navigation.log
       - name: Record portrait and landscape app startup
         if: always()
         run: |
@@ -75,7 +85,7 @@ jobs:
           adb -s emulator-5554 shell wm density 440
           sleep 2
           adb -s emulator-5554 exec-out screencap -p > qa-results/phone-portrait.png
-          adb -s emulator-5554 shell logcat -d -s AndroidRuntime > qa-results/android-crashes.log
+          adb -s emulator-5554 shell logcat -d -s AndroidRuntime Build239TabletSmoke > qa-results/android-crashes.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
