@@ -70,7 +70,7 @@ internal class MiguDiscoveryProvider(
         val rows = read(
             "MIGUM2.0/v1.0/content/querycontentbyId.do",
             "columnId" to ranking.id.value, "needAll" to "0",
-        ).getJSONObject("columnInfo").getJSONArray("contents")
+        ).optJSONObject("columnInfo")?.optJSONArray("contents") ?: JSONArray()
         val tracks = JSONArray()
         for (row in rows.objects()) {
             row.optJSONObject("objectInfo")?.let { tracks.put(chartSong(it)) }
@@ -115,7 +115,7 @@ internal class MiguDiscoveryProvider(
         discoveryPlaylistPage(id = null, page = page)
 
     override suspend fun categories(): Map<String, Long> {
-        val groups = read("pc/v1.0/template/musiclistplaza-taglist/release").getJSONArray("data")
+        val groups = read("pc/v1.0/template/musiclistplaza-taglist/release").optJSONArray("data") ?: return emptyMap()
         val ids = mutableSetOf<Long>()
         return buildMap {
             for (group in groups.objects()) {
@@ -141,16 +141,15 @@ internal class MiguDiscoveryProvider(
                 "pc/v1.0/template/musiclistplaza-listbytag/release",
                 "templateVersion" to "2", "pageNumber" to page.toString(), "tagId" to tag.toString(),
             )
-        }.getJSONObject("data")
+        }.optJSONObject("data") ?: return MusicPage(emptyList(), page, 30, hasMore = false)
         val rows = data.optJSONArray("contents")?.let { nodes ->
             playlistNodes(nodes).mapNotNull { it.playlist(it.positiveId("resId"), "txt", "img", "txt2") }.toList()
-        } ?: data.getJSONArray("contentItemList").let { sections ->
-            if (sections.length() == 0) emptyList()
-            else sections.getJSONObject(1).getJSONArray("itemList").objects().mapNotNull { row ->
-                val id = row.optJSONObject("logEvent")?.positiveId("contentId") ?: return@mapNotNull null
-                row.playlist(id, "title", "imageUrl", null)
-            }.toList()
-        }
+        } ?: data.optJSONArray("contentItemList")?.let { sections ->
+            sections.optJSONObject(1)?.optJSONArray("itemList")?.objects()?.mapNotNull { row ->
+                val contentId = row.optJSONObject("logEvent")?.positiveId("contentId") ?: return@mapNotNull null
+                row.playlist(contentId, "title", "imageUrl", null)
+            }?.toList().orEmpty()
+        }.orEmpty()
         // The LX catalog list does not publish totals or reliable page sizes.
         return MusicPage(rows.distinctBy { it.id }, page, 30, hasMore = rows.isNotEmpty())
     }
@@ -164,21 +163,28 @@ internal class MiguDiscoveryProvider(
         val size = pageSize.coerceAtMost(30)
         return coroutineScope {
             val metadata = if (page == 1) async {
-                val data = read("MIGUM3.0/resource/playlist/v2.0", "playlistId" to id, host = "c.musicapp.migu.cn")
-                    .getJSONObject("data")
-                playlist.copy(
-                    title = data.text("title") ?: playlist.title,
-                    artworkUrl = cover(data.optJSONObject("imgItem")?.text("img")) ?: playlist.artworkUrl,
-                    creatorName = data.text("ownerName") ?: playlist.creatorName,
-                    description = data.text("summary") ?: playlist.description,
-                    playCount = data.optJSONObject("opNumItem")?.optLong("playNum", -1)?.takeIf { it >= 0 } ?: playlist.playCount,
-                )
+                try {
+                    val data = read("MIGUM3.0/resource/playlist/v2.0", "playlistId" to id, host = "c.musicapp.migu.cn")
+                        .optJSONObject("data") ?: return@async playlist
+                    playlist.copy(
+                        title = data.text("title") ?: playlist.title,
+                        artworkUrl = cover(data.optJSONObject("imgItem")?.text("img")) ?: playlist.artworkUrl,
+                        creatorName = data.text("ownerName") ?: playlist.creatorName,
+                        description = data.text("summary") ?: playlist.description,
+                        playCount = data.optJSONObject("opNumItem")?.optLong("playNum", -1)?.takeIf { it >= 0 } ?: playlist.playCount,
+                    )
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Metadata enrichment is optional; keep card summary so the track list still opens.
+                    playlist
+                }
             } else null
             val songs = read(
                 "MIGUM3.0/resource/playlist/song/v2.0",
                 "pageNo" to page.toString(), "pageSize" to size.toString(), "playlistId" to id,
-            ).getJSONObject("data")
-            val rows = songs.getJSONArray("songList")
+            ).optJSONObject("data") ?: JSONObject()
+            val rows = songs.optJSONArray("songList") ?: JSONArray()
             val total = songs.optLong("totalCount", -1L).takeIf { it >= 0 && (it > 0 || rows.length() == 0) }
             val summary = metadata?.await() ?: playlist
             MusicPlaylistDetail(

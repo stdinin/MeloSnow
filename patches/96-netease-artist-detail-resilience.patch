@@ -1,0 +1,25 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseCollectionDetailsClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseCollectionDetailsClient.kt
+@@ -102,11 +102,17 @@
+         }.getOrNull()
+         val richArtist = headData?.optJSONObject("artist")
+         val artist = richArtist ?: legacyArtist
+-        val albumsResponse = eapi.post(
+-            "/api/artist/albums/$id",
+-            JSONObject().put("limit", 100).put("offset", 0).put("total", true),
+-            logged,
+-        )
++        val albumsResponse = try {
++            eapi.post(
++                "/api/artist/albums/$id",
++                JSONObject().put("limit", 100).put("offset", 0).put("total", true),
++                logged,
++            )
++        } catch (cancelled: kotlinx.coroutines.CancellationException) {
++            throw cancelled
++        } catch (_: Exception) {
++            JSONObject()
++        }
+         val aliasesJson = artist.optJSONArray("alias") ?: artist.optJSONArray("transNames") ?: JSONArray()
+         val aliases = buildList {
+             for (index in 0 until aliasesJson.length()) {

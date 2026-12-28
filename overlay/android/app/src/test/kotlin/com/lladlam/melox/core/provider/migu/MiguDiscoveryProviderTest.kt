@@ -125,6 +125,40 @@ class MiguDiscoveryProviderTest {
         assertEquals(1, requests)
     }
 
+    @Test
+    fun playlistDetailSurvivesMetadataHostFailureAndTagListHandlesShortSections() = runBlocking {
+        val provider = MiguDiscoveryProvider(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            if (request.url.host == "c.musicapp.migu.cn") {
+                throw IOException("metadata host timeout")
+            }
+            val body = when (request.url.encodedPath) {
+                "/pc/v1.0/template/musiclistplaza-listbytag/release" ->
+                    """{"code":"000000","data":{"contentItemList":[{"onlyHeader":true}]}}"""
+                "/MIGUM2.0/v1.0/content/querycontentbyId.do" ->
+                    """{"code":"000000","columnInfo":{}}"""
+                "/MIGUM3.0/resource/playlist/song/v2.0" ->
+                    """{"code":"000000","data":{"totalCount":1,"songList":[{"songId":"s9","copyrightId":"c9","name":"Resilient Track","singerList":[{"name":"Artist"}],"duration":180}]}}"""
+                else -> error("Unexpected URL: ${request.url}")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody()).build()
+        }.build())
+
+        val shortPage = provider.discoveryPlaylistPage(7L, 1)
+        assertTrue(shortPage.items.isEmpty())
+        assertFalse(shortPage.hasMore)
+
+        val emptyChart = provider.rankingTracks(provider.chartCatalog.first(), 1, 20)
+        assertTrue(emptyChart.items.isEmpty())
+        assertFalse(emptyChart.hasMore)
+
+        val playlist = MusicPlaylistSummary(MusicResourceId(provider.sourceId, "42"), "Fallback Card Title")
+        val detail = provider.playlistDetail(playlist, 1, 30)
+        assertEquals("Fallback Card Title", detail.summary.title)
+        assertEquals(listOf("s9.c9"), detail.tracks.map { it.id.value })
+    }
+
     private fun provider(response: (Request) -> String): MiguDiscoveryProvider =
         MiguDiscoveryProvider(OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
