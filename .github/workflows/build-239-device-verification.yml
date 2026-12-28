@@ -42,7 +42,7 @@ jobs:
           GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4g'
         run: |
           adb start-server
-          nohup "$ANDROID_HOME/emulator/emulator" -avd melosnow_qa_239 -port 5554 -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect > qa-results/emulator.log 2>&1 < /dev/null &
+          nohup "$ANDROID_HOME/emulator/emulator" -avd melosnow_qa_239 -port 5554 -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader -feature -Vulkan > qa-results/emulator.log 2>&1 < /dev/null &
           timeout 120 adb -s emulator-5554 wait-for-device
           timeout 180 bash -c 'until [[ $(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
           adb -s emulator-5554 shell svc wifi disable
@@ -50,14 +50,20 @@ jobs:
           adb -s emulator-5554 shell wm size 1080x2400
           adb -s emulator-5554 shell wm density 440
           bash tools/device-smoke.sh emulator-5554
+      - name: Reset the isolated QA profile and configure the tablet window
+        if: always()
+        run: |
+          app=io.github.stdinin.melosnow.deviceqa
+          adb -s emulator-5554 shell pm path "$app.test" | grep -q '^package:'
+          adb -s emulator-5554 shell pm clear "$app" | grep -Fx Success
+          # Preserve the 800 x 1280 dp window with a smaller software-rendered framebuffer.
+          adb -s emulator-5554 shell wm size 1200x1920
+          adb -s emulator-5554 shell wm density 240
+          adb -s emulator-5554 shell settings put system accelerometer_rotation 0
+          adb -s emulator-5554 shell settings put system user_rotation 1
       - name: Re-run playback tests at the Redmi Pad Pro window size
         if: always()
         run: |
-          adb -s emulator-5554 shell pm path io.github.stdinin.melosnow.deviceqa.test | grep -q '^package:'
-          adb -s emulator-5554 shell wm size 1600x2560
-          adb -s emulator-5554 shell wm density 320
-          adb -s emulator-5554 shell settings put system accelerometer_rotation 0
-          adb -s emulator-5554 shell settings put system user_rotation 1
           timeout 180 adb -s emulator-5554 shell am instrument -w -r \
             -e class com.lladlam.melox.playback.LxPlaybackDeviceTest \
             io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee qa-results/playback-tablet.log
@@ -93,6 +99,11 @@ jobs:
           sleep 2
           adb -s emulator-5554 exec-out screencap -p > qa-results/phone-portrait.png
           adb -s emulator-5554 shell logcat -d -s AndroidRuntime Build239TabletSmoke > qa-results/android-crashes.log
+      - name: Collect Android diagnostics
+        if: always()
+        run: |
+          adb devices -l > qa-results/adb-devices.log
+          timeout 20 adb -s emulator-5554 logcat -d -s AndroidRuntime Build239TabletSmoke ActivityManager > qa-results/android-runtime.log || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
