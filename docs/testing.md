@@ -140,3 +140,18 @@ bash tools/device-smoke.sh <设备序列号>
 ## 夜间开发合并基线
 
 [合并提交 87fc042](https://github.com/stdinin/MeloSnow/commit/87fc042bcac167de6b124c6748c93b5f0ef4c0a0) 的 [Android CI #99](https://github.com/stdinin/MeloSnow/actions/runs/52219825957) 完成 JVM 测试和 APK 构建。下载归档并验证 SHA-256（34981d2b1c008eba5b2c615a60a1457b1bbccab1bca8cd9c37c631c4e76431ef）及 ZIP 完整性；362 份 JUnit XML 共 1693 项，1688 通过、5 跳过、0 失败、0 错误。这是合并基线，不代表后续固定签名、平板布局和资料库迁移代码已通过 CI 或设备测试。
+
+## 2026-12-28 · 固定签名、Build-Tools 37 修复与连续三版 CI 验证
+
+- 修复根因：CI #107 / #108 / #119 在 `Publish main debug APK with verified signer` 阶段失败，原因为 Android Build-Tools 37.0.0 的 `apksigner verify --print-certs` 输出前缀由 `Signer #1` 变更为 `V2 Signer:` / `V3.0 Signer:`。提交 [d282fdf](https://github.com/stdinin/MeloSnow/commit/d282fdfed90603beb3e343a6d27597d071c9811a)、[53dcdbc](https://github.com/stdinin/MeloSnow/commit/53dcdbcec5f6794df734d6a5a7ee9d19da9eaab3)、[7f73c1b](https://github.com/stdinin/MeloSnow/commit/7f73c1b961447c4ae4dc4e67d334518c333bc629) 修复了解析逻辑，补齐 ZIP 与 `aapt` 包名校验、通用包 `app-universal-debug.apk`、`SHA256SUMS`、`BUILD-INFO.txt`、单调递增 `versionCode` 及完整日志归档。
+- 已在仓库配置 GitHub Actions Secrets（`MELOSNOW_SIGNING_KEYSTORE_B64`、`MELOSNOW_SIGNING_PASSWORD`）与 Variable（`MELOSNOW_SIGNER_SHA256`），固定签名证书 SHA-256 为 `349dc380f25f8ef96bb6c98e98f31af2c3aa24d3390966a70f3540c488931c16`。
+- 连续三次主线构建均下载并校验通过（均为 `367` 份 JUnit XML，共 `1718` 项：**1713 通过、5 跳过、0 失败、0 错误**；包名均为 `io.github.stdinin.melosnow.dev`，签名方案 v2+v3，唯一证书 SHA-256 完全一致）：
+
+| 构建 | 提交 | versionCode | arm64-v8a SHA-256 | universal SHA-256 | 证书 SHA-256 |
+| --- | --- | ---: | --- | --- | --- |
+| [#121](https://github.com/stdinin/MeloSnow/actions/runs/52224871338) | [53dcdbc](https://github.com/stdinin/MeloSnow/commit/53dcdbcec5f6794df734d6a5a7ee9d19da9eaab3) | 153 | `ee5aa3240ef9ed8b5cff2d27c90a097304fff4c8e12d60a25a91f265d811d67f` | `3b565697d6b07d4e60507510021b151a3dc46e1d0c7eec7e4bb0dab0c5a54fd6` | `349dc380f25f8ef96bb6c98e98f31af2c3aa24d3390966a70f3540c488931c16` |
+| [#122](https://github.com/stdinin/MeloSnow/actions/runs/52226219255) | [34ffc1e](https://github.com/stdinin/MeloSnow/commit/34ffc1ee8a0659c48c4da64e47a07de795bd04e7) | 154 | `d6169a52b3e59a82e4c2ffff7769834ee40afc5b89407018116949b56468066a` | `c75d1fe3e0e4270c1abc80a1db555ad77c67c9a4acb8d7f22e0f83ebb17b1e35` | `349dc380f25f8ef96bb6c98e98f31af2c3aa24d3390966a70f3540c488931c16` |
+| [#123](https://github.com/stdinin/MeloSnow/actions/runs/52227154987) | [7f73c1b](https://github.com/stdinin/MeloSnow/commit/7f73c1b961447c4ae4dc4e67d334518c333bc629) | 155 | `0650546a8ddcbf1aa470ac898bf1837bb7a609ea1eaaa4ece29d75dbf9d4f32c` | `a8d5433a0e5cd0903dd03964bd53a63d0f82d32f0c119cebedc46de98fc3b4c8` | `349dc380f25f8ef96bb6c98e98f31af2c3aa24d3390966a70f3540c488931c16` |
+
+- [#123 debug-results](https://github.com/stdinin/MeloSnow/actions/runs/52227154987/artifacts/18023292370)（154,973,806 字节，归档 SHA-256 `4c15ce6200875eebe0b2897295ccea2fbcbda6db4918a1fafea7c4ce30ada356`）解压后执行 `sha256sum -c SHA256SUMS` 零告警全通过，ZIP 完整性与 `apksigner verify` 均通过。
+- **未在云端无设备环境中完成的验证**：本云端 Linux 容器未连接物理 Android 设备且无 `/dev/kvm`，因此无法实际执行 `adb install -r` 跨版本真机覆盖安装及本机收藏/歌单留存验证；同时旧预览版使用的临时构建机签名无法找回，首次迁移需按 `docs/signing.md` 导出备份后卸载重装一次，此后即可在真机上用 #122 与 #123（或后续任意连续两版）直接覆盖安装验证。
