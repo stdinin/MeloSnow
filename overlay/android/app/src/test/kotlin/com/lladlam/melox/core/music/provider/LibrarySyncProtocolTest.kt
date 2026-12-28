@@ -1,6 +1,5 @@
 package com.lladlam.melox.core.music.provider
 
-import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -22,7 +21,7 @@ class LibrarySyncProtocolTest {
     )
 
     @Test fun envelopeRoundTripsAndKeepsTombstones() {
-        val envelope = LibrarySyncEnvelope("device_A001", 10_000, listOf(op(), op("netease:gone", deleted = true)))
+        val envelope = LibrarySyncEnvelope("device_A001", 10_000, listOf(op(), op("netease:gone", counter = 2, deleted = true)))
         val decoded = LibrarySyncEnvelope.decode(envelope.encode())
         assertEquals(envelope, decoded)
         assertTrue(decoded.operations.last().deleted)
