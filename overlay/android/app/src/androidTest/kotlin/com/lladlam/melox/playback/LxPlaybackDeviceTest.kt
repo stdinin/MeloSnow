@@ -1,0 +1,177 @@
+package com.lladlam.melox.playback
+
+import android.app.Instrumentation
+import android.net.Uri
+import android.os.SystemClock
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.test.platform.app.InstrumentationRegistry
+import com.lladlam.melox.core.audio.MeloXPlaybackUnavailableException
+import com.lladlam.melox.core.audio.MusicQuality
+import com.lladlam.melox.core.provider.lxuser.LxUserSourceStore
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.*
+import org.junit.Test
+
+@androidx.annotation.OptIn(UnstableApi::class)
+class LxPlaybackDeviceTest {
+    private val device get() = InstrumentationRegistry.getInstrumentation()
+    private val app get() = device.targetContext.also {
+        check(it.packageName == "io.github.stdinin.melosnow.deviceqa")
+    }
+
+    @Test fun realResolverUsesLocalFirstAndInvalidatesLxResultsWhenSourcesChange() {
+        val context = app
+        check(LxUserSourceStore.list(context).isEmpty()) { "Use a clean QA profile with no other LX sources." }
+        val imported = mutableListOf<String>()
+        fun install(name: String, version: Int, action: String): String =
+            LxUserSourceStore.import(context, """
+                /**
+                 * @name $name
+                 * @version $version
+                 */
+                lx.on("request", $action)
+                lx.send("inited", { sources: { wy: {
+                    type: "music", actions: ["musicUrl"], qualitys: ["128k", "320k"]
+                } } })
+            """.trimIndent()).id.also { imported += it }
+
+        var local: Uri? = Uri.fromFile(File(context.cacheDir, "qa-local.wav"))
+        var consent = false
+        val resolver = NeteasePlaybackResolver(
+            localSourceProvider = { local },
+            thirdPartySourcesEnabled = { consent },
+            lxUserPlayback = LxUserPlaybackResolver(context),
+        )
+        val request = DataSpec.Builder()
+            .setUri(NeteasePlaybackResolver.uriForSong(1, MusicQuality.Standard))
+            .setPosition(128)
+            .setHttpRequestHeaders(mapOf("Cookie" to "synthetic=private", "Authorization" to "synthetic"))
+            .build()
+        try {
+            assertEquals(local, resolver.resolveDataSpec(request).uri)
+            local = null
+            assertThrows(MeloXPlaybackUnavailableException::class.java) { resolver.resolveDataSpec(request) }
+            consent = true
+            install("QA malformed", 1, "() => ({ url: 'file:///qa-invalid.wav' })")
+            val first = install("QA old", 1, """() => ({
+                url: 'https://example.invalid/qa-v1.wav',
+                headers: {'User-Agent': 'QA Fixture', 'Cookie': 'synthetic=untrusted'}
+            })""")
+            val initial = resolver.resolveDataSpec(request)
+            assertEquals("https://example.invalid/qa-v1.wav", initial.uri.toString())
+            assertEquals(mapOf("user-agent" to "QA Fixture"), initial.httpRequestHeaders)
+            assertEquals(128L, initial.position)
+            assertEquals(initial.key, resolver.resolveDataSpec(request).key)
+
+            val replacement = install("QA new", 2, "() => 'https://example.invalid/qa-v2.wav'")
+            LxUserSourceStore.move(context, replacement, -1)
+            val newer = resolver.resolveDataSpec(request)
+            assertEquals("https://example.invalid/qa-v2.wav", newer.uri.toString())
+            assertNotEquals(initial.key, newer.key)
+            LxUserSourceStore.setEnabled(context, replacement, false)
+            assertEquals(initial.uri, resolver.resolveDataSpec(request).uri)
+            LxUserSourceStore.remove(context, first)
+            assertThrows(MeloXPlaybackUnavailableException::class.java) { resolver.resolveDataSpec(request) }
+        } finally {
+            imported.forEach { LxUserSourceStore.remove(context, it) }
+        }
+    }
+
+    @Test fun media3PlaysSyntheticWavViaTheAppResolverAndSupportsQueueControls() {
+        val context = app
+        val wav = File.createTempFile("melosnow-playback-", ".wav", context.cacheDir)
+        writeSilentPcm(wav)
+        val resolver = NeteasePlaybackResolver(
+            localSourceProvider = { Uri.fromFile(wav) },
+            thirdPartySourcesEnabled = { false },
+        )
+        val source = ResolvingDataSource.Factory(DefaultDataSource.Factory(context), resolver)
+        val instrumentation = device
+        var active: ExoPlayer? = null
+        try {
+            onMain(instrumentation) {
+                val player = ExoPlayer.Builder(context)
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(source))
+                    .build()
+                active = player
+                player.setMediaItems(listOf(item(1), item(2)))
+                player.prepare()
+                player.play()
+            }
+            val player = checkNotNull(active)
+            await(instrumentation, player) { isPlaying && currentMediaItem?.mediaId == "1" }
+            onMain(instrumentation) {
+                player.pause()
+                player.seekTo(2_000)
+            }
+            await(instrumentation, player) { !isPlaying && currentPosition in 1_900L..2_100L }
+            onMain(instrumentation) { player.seekToNextMediaItem() }
+            await(instrumentation, player) { currentMediaItem?.mediaId == "2" }
+            onMain(instrumentation) { player.seekToPreviousMediaItem() }
+            await(instrumentation, player) { currentMediaItem?.mediaId == "1" }
+
+            onMain(instrumentation) {
+                player.addMediaItem(item(3))
+                player.moveMediaItem(2, 1)
+                assertEquals("3", player.getMediaItemAt(1).mediaId)
+                player.removeMediaItem(1)
+                assertEquals(2, player.mediaItemCount)
+                player.shuffleModeEnabled = true
+                assertTrue(player.shuffleModeEnabled)
+                player.shuffleModeEnabled = false
+                player.repeatMode = Player.REPEAT_MODE_ONE
+                assertEquals(Player.REPEAT_MODE_ONE, player.repeatMode)
+                player.repeatMode = Player.REPEAT_MODE_ALL
+                assertEquals(Player.REPEAT_MODE_ALL, player.repeatMode)
+                player.play()
+            }
+            await(instrumentation, player) { isPlaying }
+        } finally {
+            onMain(instrumentation) { active?.release() }
+            wav.delete()
+        }
+    }
+
+    private fun item(id: Long): MediaItem = MediaItem.Builder().setMediaId(id.toString())
+        .setUri(NeteasePlaybackResolver.uriForSong(id, MusicQuality.Standard)).build()
+
+    private fun onMain(instrumentation: Instrumentation, action: () -> Unit) {
+        var failure: Throwable? = null
+        instrumentation.runOnMainSync { failure = runCatching(action).exceptionOrNull() }
+        failure?.let { throw it }
+    }
+
+    private fun await(instrumentation: Instrumentation, player: ExoPlayer, ready: ExoPlayer.() -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            var reached = false
+            onMain(instrumentation) {
+                player.playerError?.let { throw it }
+                reached = player.ready()
+            }
+            if (reached) return
+            Thread.sleep(50)
+        }
+        error("Timed out waiting for Media3 playback state")
+    }
+
+    /** Eight seconds of silence, generated for the test and requiring no external media. */
+    private fun writeSilentPcm(file: File) {
+        val rate = 16_000
+        val bytes = 8 * rate * 2
+        val sample = ByteBuffer.allocate(44 + bytes).order(ByteOrder.LITTLE_ENDIAN)
+        sample.put("RIFF".toByteArray()).putInt(36 + bytes).put("WAVEfmt ".toByteArray()).putInt(16)
+        sample.putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
+        sample.put("data".toByteArray()).putInt(bytes)
+        file.writeBytes(sample.array())
+    }
+}
