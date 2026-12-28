@@ -1,0 +1,189 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -131,7 +131,7 @@
+     private fun loadOnRuntimeThread(script: LxUserScript): LxUserScriptMetadata {
+         if (loaded) return script.metadata
+         val info = script.metadata
+-        Log.d(TAG, "load start name=${info.name.orEmpty()} bytes=${script.source.toByteArray().size}")
++        Log.d(TAG, "load start bytes=${script.source.toByteArray().size}")
+         context.evaluate("var module = { exports: {} }; var exports = module.exports;", "lx-module.js")
+         context.globalObject.getJSObjectProperty("lx")?.let { lx ->
+             lx.getJSObjectProperty("currentScriptInfo")?.apply {
+@@ -148,7 +148,7 @@
+         // request listener. Drain that initialization before the first action.
+         drainScriptInitialization()
+         loaded = true
+-        Log.d(TAG, "load done name=${info.name.orEmpty()} handler=${requestHandler != null} inited=$initedSent qualities=${capabilities}")
++        Log.d(TAG, "load done handler=${requestHandler != null} inited=$initedSent qualities=${capabilities}")
+         return info
+     }
+ 
+@@ -261,7 +261,8 @@
+             "warn" to "w", "error" to "e",
+         ).forEach { (name, level) ->
+             console.setProperty(name, JSCallFunction { args ->
+-                val message = args.joinToString(" ") { jsArgForLog(it) }.safeLogMessage().take(400)
++                // Script logs may contain arbitrary credentials or signed links.
++                val message = "console.$name arguments=${args.size}"
+                 when (level) {
+                     "w" -> Log.w(SCRIPT_TAG, message)
+                     "e" -> Log.e(SCRIPT_TAG, message)
+@@ -327,18 +328,12 @@
+                     // Mirrors LX: one alert per script, log is mandatory, and
+                     // a malformed over-long updateUrl is dropped.
+                     if (updateAlertSent) return@JSCallFunction rejectPromise("The update alert can only be called once.")
+-                    val payload = args.getOrNull(1).asHostMap()
+-                    val alertLog = payload["log"]?.toString()
+-                    if (alertLog.isNullOrBlank()) return@JSCallFunction rejectPromise("log is required.")
+-                    var updateUrl = payload["updateUrl"]?.toString()
+-                    if (updateUrl != null && !UPDATE_URL_PATTERN.matches(updateUrl) && updateUrl.length > 1024) {
+-                        updateUrl = null
+-                    }
++                    val notice = parseLxUpdateNotice(args.getOrNull(1).asHostMap())
++                        ?: return@JSCallFunction rejectPromise("log is required.")
+                     updateAlertSent = true
+-                    val entry = mapOf("log" to alertLog.take(1024), "updateUrl" to updateUrl)
+-                    recordedEvents.add("updateAlert" to entry)
+-                    Log.i(TAG, "script updateAlert log=${alertLog.take(200).safeLogMessage()} " +
+-                        "updateUrl=${updateUrl?.toSafeEndpoint().orEmpty()}")
++                    recordedEvents.add("updateAlert" to mapOf("log" to notice.log, "updateUrl" to notice.updateUrl))
++                    Log.i(TAG, "script updateAlert messageLength=${notice.log.length} " +
++                        "updateOrigin=${notice.updateUrl?.let(::lxDiagnosticEndpoint).orEmpty()}")
+                     resolvePromise()
+                 }
+                 else -> rejectPromise("The event is not supported: $event")
+@@ -562,7 +557,7 @@
+                         "LX HTTP status=${response.code} contentType=${response.header("Content-Type").orEmpty()} " +
+                             "body=${responseShape(parsedBody)}",
+                     )
+-                    Log.d(TAG, "http response endpoint=${url.toSafeEndpoint()} code=${response.code} urlAvailable=${responseShape(parsedBody).contains("url")}")
++                    Log.d(TAG, "http response endpoint=${lxDiagnosticEndpoint(url)} code=${response.code} urlAvailable=${responseShape(parsedBody).contains("url")}")
+                     val result = mapOf(
+                         "statusCode" to response.code,
+                         "statusMessage" to response.message,
+@@ -577,7 +572,7 @@
+                 }
+             } catch (error: Throwable) {
+                 if (call?.isCanceled() == true || closed.get()) return@Runnable
+-                Log.w(TAG, "LX HTTP failed error=${error.javaClass.simpleName}: ${error.message.safeLogMessage()}")
++                Log.w(TAG, "LX HTTP failed error=${error.javaClass.simpleName}")
+                 enqueueHttpResponse(HttpResponse(cancellation, callback, error.message ?: "request failed", null, null))
+             } finally {
+                 cancellation.detach()
+@@ -592,6 +587,7 @@
+         if (!workPool.submit(task)) {
+             pendingHttpJobs.remove(callId)
+             pendingHttpRequests.remove(callId)
++            Log.w(TAG, "LX HTTP request queue is full")
+             enqueueHttpResponse(HttpResponse(cancellation, callback, "LX HTTP request queue is full", null, null))
+         } else if (closed.get() || cancellation.cancelled) {
+             // Closing can race admission before the executor sees the task.
+@@ -632,7 +628,7 @@
+             }
+         }
+         val timeoutMs = (options["timeout"] as? Number)?.toLong()?.coerceIn(1_000L, 60_000L) ?: HTTP_TIMEOUT_MS
+-        Log.d(TAG, "http start endpoint=${url.toSafeEndpoint()} method=$method headers=${headers.keys.joinToString(",")} " +
++        Log.d(TAG, "http start endpoint=${lxDiagnosticEndpoint(url)} method=$method headerCount=${headers.size} " +
+             "form=${form != null} formData=${formData != null} binary=$binary body=${bodyValue != null} timeoutMs=$timeoutMs")
+ 
+         val requestBuilder = Request.Builder().url(url)
+@@ -887,19 +883,7 @@
+         else -> emptyMap<Any?, Any?>()
+     }
+ 
+-    private fun responseShape(value: Any?): String = when (value) {
+-        is Map<*, *> -> {
+-            val keys = value.keys.joinToString(",") { it.toString() }.take(120)
+-            val code = value["code"]?.toString()?.take(32)
+-            val message = value["msg"]?.toString()?.safeLogMessage()?.take(80)
+-            "object:$keys" + if (code != null || message != null) " code=$code msg=$message" else ""
+-        }
+-        is List<*> -> "array:${value.size}"
+-        is ByteArray -> "bytes:${value.size}"
+-        is String -> "text:${value.length}"
+-        null -> "null"
+-        else -> value.javaClass.simpleName
+-    }
++    private fun responseShape(value: Any?): String = lxDiagnosticResponseShape(value)
+ 
+     @Suppress("UNCHECKED_CAST")
+     private fun Map<*, *>.toStringKeyedMap(): Map<String, Any?> =
+@@ -961,7 +945,6 @@
+         // LX only lets 'local' serve lyric/pic; MeloX keeps those actions for
+         // any declared source as an intentional, documented superset.
+         private val SUPPORT_LX_ACTIONS = listOf("musicUrl", "lyric", "pic")
+-        private val UPDATE_URL_PATTERN = Regex("^https?://[^\\s$.?#].[^\\s]*$")
+         private const val ACTION_TIMEOUT_MS = HTTP_TIMEOUT_MS + 2_000L
+         private const val LX_USER_AGENT =
+             "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/69.0.3497.100 Safari/537.36"
+@@ -988,31 +971,6 @@
+ private const val TAG = "MeloXLxRuntime"
+ private const val SCRIPT_TAG = "MeloXLxScript"
+ 
+-private fun jsArgForLog(value: Any?): String = when (value) {
+-    null -> "null"
+-    is String -> value
+-    is Number, is Boolean -> value.toString()
+-    is com.whl.quickjs.wrapper.QuickJSObject -> runCatching { value.toString() }.getOrDefault("[object]")
+-    else -> value.toString()
+-}
+-
+-private fun String.toSafeEndpoint(): String = runCatching {
+-    val uri = android.net.Uri.parse(this)
+-    buildString {
+-        append(uri.scheme.orEmpty())
+-        append("://")
+-        append(uri.host.orEmpty())
+-        append(uri.path.orEmpty())
+-        if (!uri.query.isNullOrBlank()) append("?<redacted>")
+-    }
+-}.getOrDefault("<invalid-url>")
+-
+-private fun String?.safeLogMessage(): String = this.orEmpty()
+-    .replace(Regex("https?://\\S+"), "<url>")
+-    .replace(Regex("(?i)(apikey|api_key|token|key)=([^&\\s]+)"), "$1=<redacted>")
+-    .replace('\n', ' ')
+-    .take(240)
+-
+ private fun JSONObject.toHostValue(): Map<String, Any?> = keys().asSequence().associateWith { key ->
+     jsonValue(opt(key))
+ }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -110,7 +110,7 @@
+                         "musicInfo" to song,
+                     ))
+             }.onFailure { error ->
+-                Log.w(TAG, "LX $action failed script=${record.id} detail=${error.safeLogMessage()}")
++                Log.w(TAG, "LX $action failed script=${record.id} failure=${error.javaClass.simpleName}")
+             }.getOrNull()
+             if (!scopeCurrent(scope)) return null
+             if (result != null) return result
+@@ -285,7 +285,7 @@
+                                 ),
+                             )
+                         }.onFailure {
+-                            Log.w(TAG, "LX candidate failed script=${record.id} source=$source quality=$sourceQuality detail=${it.safeLogMessage()}")
++                            Log.w(TAG, "LX candidate failed script=${record.id} source=$source quality=$sourceQuality failure=${it.javaClass.simpleName}")
+                         }.getOrNull()?.let { value ->
+                             val url = MeloSnowLxPolicy.url(when (value) {
+                                 is String -> value
+@@ -311,7 +311,7 @@
+                 Log.w(
+                     TAG,
+                     "LX failed source=${track.id.sourceId.value} script=${record.id} phase=$phase " +
+-                        "error=${error.javaClass.simpleName} detail=${error.safeLogMessage()}",
++                        "error=${error.javaClass.simpleName}",
+                 )
+             }.getOrNull()
+             if (!scopeCurrent(scope)) return null
+@@ -471,9 +471,3 @@
+     else -> null
+ }
+ 
+-private fun Throwable.safeLogMessage(): String = message.orEmpty()
+-    .replace(Regex("https?://\\S+"), "<url>")
+-    .replace(Regex("(?i)(apikey|api_key|token|key)=([^&\\s]+)"), "$1=<redacted>")
+-    .replace('\n', ' ')
+-    .take(240)
+-    .ifBlank { "none" }
