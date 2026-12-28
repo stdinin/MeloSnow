@@ -45,8 +45,7 @@ jobs:
           nohup "$ANDROID_HOME/emulator/emulator" -avd melosnow_qa_239 -port 5554 -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader -feature -Vulkan > qa-results/emulator.log 2>&1 < /dev/null &
           timeout 120 adb -s emulator-5554 wait-for-device
           timeout 180 bash -c 'until [[ $(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
-          adb -s emulator-5554 shell svc wifi disable
-          adb -s emulator-5554 shell svc data disable
+          timeout 90 bash -c 'until adb -s emulator-5554 shell svc wifi disable && adb -s emulator-5554 shell svc data disable; do sleep 2; done'
           adb -s emulator-5554 shell wm size 1080x2400
           adb -s emulator-5554 shell wm density 440
           bash tools/device-smoke.sh emulator-5554
