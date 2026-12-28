@@ -230,7 +230,18 @@ class LxUnifiedPagination internal constructor(
     internal val pageSize: Int,
     internal val generation: Long,
     internal val exhaustedAt: Map<SourceId, Int>,
-)
+    internal val seenItemKeysByPage: Map<Int, Set<String>> = emptyMap(),
+) {
+    /** Keys already emitted on pages strictly earlier than [page], avoiding cross-page duplicates while keeping back-navigation intact. */
+    internal fun seenKeysBefore(page: Int): Set<String> {
+        if (page <= 1 || seenItemKeysByPage.isEmpty()) return emptySet()
+        val acc = HashSet<String>()
+        seenItemKeysByPage.forEach { (p, keys) ->
+            if (p < page) acc.addAll(keys)
+        }
+        return acc
+    }
+}
 
 data class LxUnifiedPageResult<T>(
     val type: LxUnifiedSearchType,
@@ -241,9 +252,11 @@ data class LxUnifiedPageResult<T>(
     val pages: Map<SourceId, MusicPage<*>> = emptyMap(),
     val hasMore: Boolean = false,
     val pagination: LxUnifiedPagination? = null,
+    val pendingSources: Set<SourceId> = emptySet(),
+    val isPartial: Boolean = false,
 ) {
     val allSourcesFailed: Boolean
-        get() = items.isEmpty() && pages.isEmpty() && failures.isNotEmpty()
+        get() = !isPartial && items.isEmpty() && pages.isEmpty() && failures.isNotEmpty()
 }
 
 internal fun lxPlatformCodeOf(sourceId: SourceId): String? {

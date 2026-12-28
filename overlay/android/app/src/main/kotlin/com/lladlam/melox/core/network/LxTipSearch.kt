@@ -46,6 +46,7 @@ internal class LxTipSearch(
 ) {
     private data class CachedSuggestions(val created: Long, val items: List<String>)
     private val cache = LinkedHashMap<Pair<String, String>, CachedSuggestions>(64, 0.75f, true)
+    private val coalescer = com.lladlam.melox.core.music.provider.LxInFlightCoalescer<Pair<String, String>>()
     private val ttlNanos = TimeUnit.SECONDS.toNanos(30)
     private val http = client.newBuilder()
         .cookieJar(CookieJar.NO_COOKIES)
@@ -66,17 +67,27 @@ internal class LxTipSearch(
                 }
             }
         }
-        val request = lxTipSearchRequest(platform, term)
-        val raw = executeUtf8(request)
-        val items = lxTipSearchItems(platform, raw)
-        // Never cache errors, empty results or unexpectedly large payloads.
-        if (term.length <= 256 && items.isNotEmpty() && items.all { it.length <= 256 }) {
-            synchronized(cache) {
-                cache[key] = CachedSuggestions(nanoTime(), items.toList())
-                while (cache.size > 64) cache.remove(cache.entries.first().key)
+        return coalescer.run(key) {
+            if (term.length <= 256) {
+                synchronized(cache) {
+                    cache[key]?.let { cached ->
+                        if (nanoTime() - cached.created in 0 until ttlNanos) return@run cached.items.toList()
+                        cache.remove(key)
+                    }
+                }
             }
+            val request = lxTipSearchRequest(platform, term)
+            val raw = executeUtf8(request)
+            val items = lxTipSearchItems(platform, raw)
+            // Never cache errors, empty results or unexpectedly large payloads.
+            if (term.length <= 256 && items.isNotEmpty() && items.all { it.length <= 256 }) {
+                synchronized(cache) {
+                    cache[key] = CachedSuggestions(nanoTime(), items.toList())
+                    while (cache.size > 64) cache.remove(cache.entries.first().key)
+                }
+            }
+            items
         }
-        return items
     }
 
     private suspend fun executeUtf8(request: Request): String = suspendCancellableCoroutine { cont ->
