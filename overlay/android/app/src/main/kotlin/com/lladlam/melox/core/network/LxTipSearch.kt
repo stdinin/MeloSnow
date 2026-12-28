@@ -122,12 +122,12 @@ internal fun lxTipSearchTarget(
         }
     }
     val platform = if (unifiedEnabled && kind == MeloXSearchKind.Songs) {
-        val codes = unifiedSources.mapNotNull { it.builtIn?.lxTipCode() }.toSet()
+        val codes = unifiedSources.mapNotNull { if (it == SourceId.MiguPublicSearch) "mg" else it.builtIn?.lxTipCode() }.toSet()
         when {
             unifiedSources.size == 1 -> codes.firstOrNull()
             "kw" in codes -> "kw"
             source.lxTipCode() in codes -> source.lxTipCode()
-            else -> listOf("kw", "wy", "tx", "kg").firstOrNull { it in codes }
+            else -> listOf("kw", "wy", "tx", "kg", "mg").firstOrNull { it in codes }
         }
     } else {
         source.lxTipCode()

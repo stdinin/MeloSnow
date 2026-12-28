@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
 // Kotlin adaptation of lx-music-mobile c7ea485, musicSdk/mg/musicSearch.js (Apache-2.0).
 // Only public metadata. The search transport never requests audio or sees user credentials.
 internal object LxMiguCatalog {
-    val source = requireNotNull(SourceId.parse("migu"))
+    val source = SourceId.MiguPublicSearch
     private val validId = Regex("[a-zA-Z0-9_-]{1,100}")
     private val artworkBase = "https://d.musicapp.migu.cn/".toHttpUrl()
 

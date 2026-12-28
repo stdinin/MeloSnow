@@ -23,7 +23,7 @@ internal fun lxSuggestionPlatformOrder(
     val preferredFallbackOrder = listOf("kw", "wy", "tx", "kg")
     val pool = if (unifiedEnabled) {
         val codes = unifiedSources.mapNotNull(::lxPlatformCodeOf).toSet()
-        preferredFallbackOrder.filter { it in codes }
+        (preferredFallbackOrder + "mg").filter { it in codes }
     } else {
         preferredFallbackOrder
     }
@@ -58,3 +58,13 @@ internal fun lxLiveSearchSources(
 ): Set<SourceId> =
     if (unifiedEnabled && unifiedSources.isNotEmpty()) unifiedSources
     else setOf(SourceId.fromBuiltIn(currentSource))
+
+/** Migu exposes public song lookup but not keyword-searchable catalog categories. */
+internal fun lxUnifiedCatalogSearchSources(sources: Set<SourceId>): Set<SourceId> =
+    sources - SourceId.MiguPublicSearch
+
+internal fun lxMiguOnlyUnifiedSearch(
+    selectedPlugin: String?,
+    unifiedEnabled: Boolean,
+    unifiedSources: Set<SourceId>,
+): Boolean = selectedPlugin == null && unifiedEnabled && unifiedSources == setOf(SourceId.MiguPublicSearch)
