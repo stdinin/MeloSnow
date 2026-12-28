@@ -6,3 +6,6 @@ local.properties
 .gradle/
 *.apk
 .env
+*.p12
+*.pfx
+keystore.properties

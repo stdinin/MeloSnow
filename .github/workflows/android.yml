@@ -35,6 +35,16 @@ jobs:
           packages: 'platform-tools'
       - run: sdkmanager "platforms;android-37.1" "build-tools;37.0.0" "ndk;29.0.14206865"
       - run: bash build.sh ${{ matrix.mode }}
+      - name: Publish main debug APK with verified signer
+        if: matrix.mode == 'debug' && github.ref == 'refs/heads/main'
+        env:
+          MELOSNOW_SIGNING_KEYSTORE_B64: ${{ secrets.MELOSNOW_SIGNING_KEYSTORE_B64 }}
+          MELOSNOW_SIGNING_PASSWORD: ${{ secrets.MELOSNOW_SIGNING_PASSWORD }}
+          MELOSNOW_SIGNER_SHA256: ${{ vars.MELOSNOW_SIGNER_SHA256 }}
+        run: bash tools/publish-debug-apks.sh .work/debug/android/app/build/outputs/apk/debug "$ANDROID_HOME/build-tools/37.0.0"
+      - name: Publish baseline or branch preview APK
+        if: matrix.mode != 'debug' || github.ref != 'refs/heads/main'
+        run: bash tools/publish-debug-apks.sh .work/${{ matrix.mode }}/android/app/build/outputs/apk/debug "$ANDROID_HOME/build-tools/37.0.0"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -44,4 +54,5 @@ jobs:
           path: |
             .work/${{ matrix.mode }}/android/app/build/reports/tests/
             .work/${{ matrix.mode }}/android/app/build/test-results/testDebugUnitTest/*.xml
-            .work/${{ matrix.mode }}/android/app/build/outputs/apk/debug/*arm64-v8a*.apk
+            .work/${{ matrix.mode }}/android/app/build/outputs/apk/published/*arm64-v8a*.apk
+            .work/${{ matrix.mode }}/android/app/build/outputs/apk/published/signing-report.txt
