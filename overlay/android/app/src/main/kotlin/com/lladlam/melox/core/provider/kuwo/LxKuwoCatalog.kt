@@ -23,30 +23,39 @@ internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObjec
             kwDecodePayload(it.body)
         }
 
-    private suspend fun read(url: HttpUrl) = JSONObject(raw(url))
+    private suspend fun read(url: HttpUrl): JSONObject = try {
+        JSONObject(raw(url))
+    } catch (error: org.json.JSONException) {
+        throw IOException("LX kw 目录响应格式异常", error)
+    }
 
     suspend fun tags(): Map<String, Long> = kwTags(read(
         "https://wapi.kuwo.cn/api/pc/classify/playlist/getTagList?cmd=rcm_keyword_playlist&user=0&prod=kwplayer_pc_9.0.5.0&vipver=9.0.5.0&source=kwplayer_pc_9.0.5.0&loginUid=0&loginSid=0&appUid=76039576".toHttpUrl()
     ))
 
-    suspend fun byTag(id: Long): List<MusicPlaylistSummary> {
-        require(id != 0L && id != Long.MIN_VALUE)
-        val rows = if (id > 0) {
-            read("https://wapi.kuwo.cn/api/pc/classify/playlist/getTagPlayList?loginUid=0&loginSid=0&appUid=76039576&pn=1&rn=30&id=$id".toHttpUrl())
-                .getJSONObject("data").getJSONArray("data")
-        } else {
-            val groups = org.json.JSONArray(raw("https://mobileinterfaces.kuwo.cn/er.s?type=get_pc_qz_data&f=web&prod=pc&id=${-id}".toHttpUrl()))
-            val entries = org.json.JSONArray()
-            for (i in 0 until groups.length()) {
-                val group = groups.optJSONObject(i)?.optJSONArray("list") ?: continue
-                for (j in 0 until group.length()) {
-                    val row = group.optJSONObject(j) ?: continue
-                    if (row.optString("type") in setOf("list", "songlist")) entries.put(row)
-                }
-            }
-            entries
+    suspend fun byTag(id: Long, page: Int): MusicPage<MusicPlaylistSummary> {
+        require(id != 0L && id != Long.MIN_VALUE && page > 0)
+        if (id < 0 && page > 1) return MusicPage(emptyList(), page, 30, hasMore = false)
+        if (id > 0) {
+            val data = read("https://wapi.kuwo.cn/api/pc/classify/playlist/getTagPlayList?loginUid=0&loginSid=0&appUid=76039576&pn=$page&rn=30&id=$id".toHttpUrl())
+                .optJSONObject("data") ?: return MusicPage(emptyList(), page, 30, 0L, hasMore = false)
+            val rows = data.optJSONArray("data") ?: org.json.JSONArray()
+            return kwPlaylistPage(rows, page, 30, data.optLong("total", -1L))
         }
-        return kwPlaylistPage(rows, 1, 30, -1L).items.distinctBy { it.id }.take(30)
+        val groups = try {
+            org.json.JSONArray(raw("https://mobileinterfaces.kuwo.cn/er.s?type=get_pc_qz_data&f=web&prod=pc&id=${-id}".toHttpUrl()))
+        } catch (error: org.json.JSONException) {
+            throw IOException("LX kw 分类歌单响应格式异常", error)
+        }
+        val entries = org.json.JSONArray()
+        for (i in 0 until groups.length()) {
+            val group = groups.optJSONObject(i)?.optJSONArray("list") ?: continue
+            for (j in 0 until group.length()) {
+                val row = group.optJSONObject(j) ?: continue
+                if (row.optString("type") in setOf("list", "songlist")) entries.put(row)
+            }
+        }
+        return kwPlaylistPage(entries, page, 30, -1L).copy(hasMore = false)
     }
 
     suspend fun search(kind: String, query: String, page: Int, size: Int): JSONObject {
@@ -241,7 +250,7 @@ internal fun kwCharts(page: Int, size: Int): MusicPage<MusicRankingSummary> {
 
 // The selector has one Long key. Negative keys distinguish digest 43 from 10000.
 internal fun kwTags(body: JSONObject): Map<String, Long> = buildMap {
-    val groups = body.getJSONArray("data")
+    val groups = body.optJSONArray("data") ?: return@buildMap
     for (i in 0 until groups.length()) {
         val rows = groups.optJSONObject(i)?.optJSONArray("data") ?: continue
         for (j in 0 until rows.length()) {

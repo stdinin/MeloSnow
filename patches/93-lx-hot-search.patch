@@ -1,0 +1,80 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -1454,6 +1454,7 @@
+                     header = searchHeader,
+                     history = searchHistory,
+                     suggestions = searchSuggestions,
++                    hotSearchSource = source.takeIf { selectedPlugin == null && kind == MeloXSearchKind.Songs },
+                     miguSuggestion = if (selectedPlugin == null && kind == MeloXSearchKind.Songs)
+                         LxMiguCatalog.suggestion(query) else null,
+                     liveSongs = livePreviewSongs,
+@@ -3012,6 +3013,7 @@
+     header: @Composable () -> Unit = {},
+     history: List<String>,
+     suggestions: List<String>,
++    hotSearchSource: MusicSource?,
+     miguSuggestion: String?,
+     liveSongs: List<MusicTrack> = emptyList(),
+     liveLoading: Boolean = false,
+@@ -3022,6 +3024,10 @@
+     onHistoryClear: () -> Unit,
+     onSuggestionClick: (String) -> Unit,
+ ) {
++    val showHotSearch = query.isBlank() && hotSearchSource != null
++    var miguHotSearchOpen by rememberSaveable(hotSearchSource) { mutableStateOf(false) }
++    val hotSearch = if (showHotSearch) rememberLxHotSearch(hotSearchSource) else null
++    val miguHotSearch = if (showHotSearch && miguHotSearchOpen) rememberLxHotSearch(migu = true) else null
+     LazyColumn(
+         Modifier.fillMaxSize(),
+         contentPadding = PaddingValues(bottom = 24.dp),
+@@ -3067,6 +3073,16 @@
+                     )
+                 }
+             }
++            hotSearch?.let { hotSearchRows("平台热搜", "hot", it, onSuggestionClick) }
++            if (showHotSearch) {
++                item(key = "migu-hot-toggle") {
++                    TextButton(
++                        onClick = { miguHotSearchOpen = !miguHotSearchOpen },
++                        modifier = Modifier.padding(horizontal = 12.dp),
++                    ) { Text(if (miguHotSearchOpen) "收起咪咕热搜" else "咪咕热搜") }
++                }
++                miguHotSearch?.let { hotSearchRows(null, "migu-hot", it) { word -> onSuggestionClick("咪咕：$word") } }
++            }
+         } else {
+             if (miguSuggestion != null) item(key = "migu_search") {
+                 SearchSuggestionRow(text = "在咪咕音乐中搜索「${query.trim()}」", isHistory = false,
+@@ -3111,6 +3127,33 @@
+ }
+ 
+ /** 历史/候选行 —— meilox `SuggestionItem` 样式：历史=时钟+删除×，候选=放大镜，箭头填入。 */
++private fun androidx.compose.foundation.lazy.LazyListScope.hotSearchRows(
++    title: String?,
++    key: String,
++    state: HotSearchSection,
++    onClick: (String) -> Unit,
++) {
++    if (title != null) item(key = "$key-title") {
++        Text(title, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp), style = MeloXTypography.title2)
++    }
++    when {
++        state.failed -> item(key = "$key-retry") {
++            TextButton(onClick = state.retry, modifier = Modifier.padding(horizontal = 12.dp)) {
++                Text(stringResource(R.string.account_retry))
++            }
++        }
++        state.loading || state.words.isEmpty() -> item(key = "$key-status") {
++            Text(
++                if (state.loading) "加载中…" else stringResource(R.string.melox_state_empty),
++                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
++            )
++        }
++        else -> items(state.words, key = { "$key:$it" }) { word ->
++            SearchSuggestionRow(text = word, isHistory = false, onClick = { onClick(word) })
++        }
++    }
++}
++
+ @Composable
+ private fun SearchSuggestionRow(
+     text: String,

@@ -80,14 +80,14 @@ internal class LxQqCatalog(
         val feed = JSONObject().put("From", (index - 1L) * limit).put("Size", limit)
         val params = JSONObject().put("IsReqFeed", true).put("FeedReq", feed)
         val data = request("music.playlist.PlaylistSquare", "GetRecommendWhole", params, 20, 1602)
-            .getJSONObject("FeedRsp")
+            .optJSONObject("FeedRsp") ?: throw IOException("QQ 音乐推荐歌单缺少 FeedRsp")
         val list = data.optJSONArray("List") ?: org.json.JSONArray()
         playlistPage(list, index, limit, data.optLong("FromLimit", -1L).takeIf { it > 0 })
     }
 
     suspend fun categories(): Map<String, Long> = withContext(Dispatchers.IO) {
         val groups = request("playlist.PlaylistAllCategoriesServer", "get_all_categories",
-            JSONObject().put("qq", ""), 20, 1602).getJSONArray("v_group")
+            JSONObject().put("qq", ""), 20, 1602).optJSONArray("v_group") ?: return@withContext emptyMap()
         val tags = linkedMapOf<String, Long>()
         for (i in 0 until groups.length()) {
             val items = groups.optJSONObject(i)?.optJSONArray("v_item") ?: continue
@@ -108,8 +108,9 @@ internal class LxQqCatalog(
         val params = JSONObject().put("titleid", id).put("category_id", id).put("caller", "0")
             .put("size", size).put("page", page - 1).put("use_page", 1)
         val data = request("playlist.PlayListCategoryServer", "get_category_content", params, 20, 1602)
-            .getJSONObject("content")
-        playlistPage(data.getJSONArray("v_item"), page, size, data.optLong("total_cnt", -1L).takeIf { it >= 0 })
+            .optJSONObject("content") ?: return@withContext MusicPage(emptyList(), page, size, 0L, hasMore = false)
+        val items = data.optJSONArray("v_item") ?: org.json.JSONArray()
+        playlistPage(items, page, size, data.optLong("total_cnt", -1L).takeIf { it >= 0 })
     }
 
     private fun playlistPage(list: org.json.JSONArray, index: Int, limit: Int, total: Long?): MusicPage<MusicPlaylistSummary> {
@@ -246,7 +247,11 @@ internal fun qqPublicTransport(client: OkHttpClient): suspend (JSONObject) -> JS
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         lxCatalogCall(http, request) {
             if (!it.isSuccessful) throw IOException("QQ 音乐目录 HTTP ${it.code}")
-            JSONObject(it.body.byteStream().readBoundedBytes(LX_SONG_RESPONSE_LIMIT).toString(Charsets.UTF_8))
+            try {
+                JSONObject(it.body.byteStream().readBoundedBytes(LX_SONG_RESPONSE_LIMIT).toString(Charsets.UTF_8))
+            } catch (error: org.json.JSONException) {
+                throw IOException("QQ 音乐目录响应格式异常", error)
+            }
         }
     }
 }

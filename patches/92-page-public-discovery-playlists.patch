@@ -1,0 +1,287 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicProvider.kt
+@@ -55,7 +55,7 @@
+     UserLibraryCapability,
+     AccountProfileCapability,
+     PlaylistCatalogCapability,
+-    com.lladlam.melox.core.music.provider.PlaylistCategoryReader,
++    com.lladlam.melox.core.music.provider.PagedPlaylistDiscovery,
+     PlaylistWriteCapability,
+     PlaylistRemoveMemberCapability,
+     RankingCatalogCapability,
+@@ -270,7 +270,10 @@
+     }
+ 
+     override suspend fun categories() = lxCatalog.categories()
+-    override suspend fun categoryPlaylists(id: Long) = lxCatalog.category(id, 1, 30).items
++    override suspend fun categoryPlaylists(id: Long) = discoveryPlaylistPage(id, 1).items
++
++    override suspend fun discoveryPlaylistPage(id: Long?, page: Int) =
++        if (id == null) lxCatalog.playlists(page, 30) else lxCatalog.category(id, page, 30)
+ 
+     override suspend fun playlists(page: Int, pageSize: Int) = lxCatalog.playlists(page, pageSize)
+ 
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
+@@ -42,7 +42,7 @@
+     httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+ ) : MusicProvider,
+     SearchCapability,
+-    com.lladlam.melox.core.music.provider.PlaylistCategoryReader,
++    com.lladlam.melox.core.music.provider.PagedPlaylistDiscovery,
+     com.lladlam.melox.core.music.provider.RankingCatalogCapability,
+     com.lladlam.melox.core.music.provider.ArtistCapability,
+     com.lladlam.melox.core.music.provider.HomeFeedCapability,
+@@ -69,7 +69,10 @@
+     private val appContext = context.applicationContext
+     private val api = KuwoApiClient(httpClient, appContext, MediaStreamDurationProbe(context, httpClient).let { probe -> { url, headers -> probe.durationMs(url, headers) } })
+     override suspend fun categories() = lxCatalog.tags()
+-    override suspend fun categoryPlaylists(id: Long) = lxCatalog.byTag(id)
++    override suspend fun categoryPlaylists(id: Long) = discoveryPlaylistPage(id, 1).items
++
++    override suspend fun discoveryPlaylistPage(id: Long?, page: Int) =
++        if (id == null) lxCatalog.playlists(page, 30) else lxCatalog.byTag(id, page)
+ 
+     private val lxCatalog = LxKuwoCatalog(httpClient, api::parseSearchTrack)
+     override suspend fun artistDetail(artist: com.lladlam.melox.core.music.model.MusicArtistSummary, page: Int, pageSize: Int) =
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kugou/KugouProvider.kt
+@@ -50,7 +50,7 @@
+     UserLibraryCapability,
+     AccountProfileCapability,
+     PlaylistCapability,
+-    com.lladlam.melox.core.music.provider.PlaylistCategoryReader,
++    com.lladlam.melox.core.music.provider.PagedPlaylistDiscovery,
+     PlaylistWriteCapability,
+     com.lladlam.melox.core.music.provider.RankingCatalogCapability,
+     AlbumCapability,
+@@ -139,7 +139,10 @@
+     ): PlaybackResolution = api.resolvePlayback(track, quality)
+ 
+     override suspend fun categories() = lxCatalog.categories()
+-    override suspend fun categoryPlaylists(id: Long) = lxCatalog.specials(id)
++    override suspend fun categoryPlaylists(id: Long) = discoveryPlaylistPage(id, 1).items
++
++    override suspend fun discoveryPlaylistPage(id: Long?, page: Int) =
++        lxCatalog.specials(id, page)
+ 
+     override suspend fun homeFeed(
+         playlistLimit: Int,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/MeloXDiscoveryScreens.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/MeloXDiscoveryScreens.kt
+@@ -2379,6 +2379,7 @@
+     val scope = rememberCoroutineScope()
+     val provider = remember(context) { MeloXMusicProviders.create(context) }[source] ?: return
+     val home = provider as? HomeFeedCapability
++    val paged = provider as? com.lladlam.melox.core.music.provider.PagedPlaylistDiscovery
+     val pluginRails = source.value.startsWith("plugin:") && MeloXSettingsRuntime.pageAppearance == MeloXPageAppearance.Sonify
+     var feed by rememberRetainedPageState(source) { mutableStateOf<MusicHomeFeed?>(null) }
+     var category by rememberSaveable(source.value) { mutableStateOf("推荐歌单") }
+@@ -2446,11 +2447,11 @@
+         scope.launch {
+             refreshing = true
+             runCatching {
+-                withContext(Dispatchers.IO) { provider.catalogFeed(home, 40, 0, 30) }
++                withContext(Dispatchers.IO) { provider.catalogFeed(home, if (paged == null) 40 else 0, 0, 30) }
+             }.onSuccess {
+                 feed = it
+                 error = null
+-                if (category == "推荐歌单" && it.recommendedPlaylists.isEmpty() && it.rankings.isNotEmpty()) category = "排行榜"
++                if (paged == null && category == "推荐歌单" && it.recommendedPlaylists.isEmpty() && it.rankings.isNotEmpty()) category = "排行榜"
+             }.onFailure { error = it.message ?: "发现页加载失败" }
+             refreshing = false
+         }
+@@ -2479,21 +2480,28 @@
+         if (tagged != null) {
+             try {
+                 tags = tagged.categories()
++                if (category !in tags && category != "排行榜") category = "推荐歌单"
+             } catch (cancelled: CancellationException) {
+                 throw cancelled
+             } catch (_: Exception) {
+                 // Categories are optional. A pull to refresh retries them alongside the home feed.
+             }
+-            if (category !in tags && category != "排行榜") category = "推荐歌单"
+         }
+     }
+     val tagId = tags[category]
++    val playlistPages = if (paged != null && (category == "推荐歌单" || tagId != null)) {
++        val loader = remember(source, category, tagId) {
++            DiscoveryPageLoader<MusicPlaylistSummary> { it.id }
++        }
++        LaunchedEffect(loader, loader.request) { loader.load { page -> paged.discoveryPlaylistPage(tagId, page) } }
++        loader
++    } else null
+     var tagReload by remember(source) { mutableStateOf(0) }
+     var taggedRows by remember(source, tagId) { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
+     var tagError by remember(source, tagId) { mutableStateOf<String?>(null) }
+     var tagLoading by remember(source, tagId) { mutableStateOf(false) }
+     LaunchedEffect(source, tagId, tagReload) {
+-        if (tagId != null && tagged != null) {
++        if (paged == null && tagId != null && tagged != null) {
+             tagLoading = true
+             tagError = null
+             try {
+@@ -2518,6 +2526,7 @@
+     }
+     val collections = when {
+         category == "排行榜" -> rankings.map { DiscoveryCollection.ProviderRanking(it) }
++        playlistPages != null -> playlistPages.pages.items.map { DiscoveryCollection.ProviderPlaylist(it) }
+         tagId != null -> taggedRows.map { DiscoveryCollection.ProviderPlaylist(it) }
+         else -> feed?.recommendedPlaylists.orEmpty().map { DiscoveryCollection.ProviderPlaylist(it) }
+     }
+@@ -2603,14 +2612,26 @@
+                 }
+             },
+             collections = collections,
+-            refreshing = if (tagId != null) tagLoading else refreshing,
+-            error = if (category == "排行榜" && rankings.isNotEmpty()) null else if (tagId != null) tagError else if (home == null) "${source.displayName} 暂未提供发现数据" else error,
++            refreshing = playlistPages?.let { it.loading && it.pages.items.isEmpty() }
++                ?: if (tagId != null) tagLoading else refreshing,
++            error = when {
++                playlistPages != null -> "发现页加载失败".takeIf { playlistPages.failed }
++                category == "排行榜" && rankings.isNotEmpty() -> null
++                tagId != null -> tagError
++                home == null -> "${source.displayName} 暂未提供发现数据"
++                else -> error
++            },
+             onRefresh = {
+-                if (tagId != null) tagReload++ else {
++                playlistPages?.refresh()
++                if (tagId != null && playlistPages == null) tagReload++ else if (tagId == null) {
+                     retryTags++
+                     refresh()
+                 }
+             },
++            onLoadMore = if (playlistPages?.pages?.hasMore == true && playlistPages.pages.nextPage > 1) {
++                playlistPages::loadMore
++            } else null,
++            loadingMore = playlistPages?.loading == true,
+             showPodcast = false,
+             onCollection = {
+                 onDetailSelected()
+@@ -2714,6 +2735,8 @@
+     onRefresh: () -> Unit,
+     showPodcast: Boolean,
+     onCollection: (DiscoveryCollection) -> Unit,
++    onLoadMore: (() -> Unit)? = null,
++    loadingMore: Boolean = false,
+     selectedCollectionKey: String? = null,
+     sharedTransitionScope: SharedTransitionScope? = null,
+     modifier: Modifier = Modifier,
+@@ -2731,7 +2754,7 @@
+     // 折叠进度直接由网格自身的滚动状态驱动（与 MeloXPinnedListPage 同款，最稳）：
+     // 首屏内随 firstVisibleItemScrollOffset 从 0→1 收缩；越过首屏（index>0）后强制保持
+     // 折叠态，绝不回弹，也不会因嵌套滚动错位导致头部与内容脱节而透出内容。
+-    val gridState = rememberLazyGridState()
++    val gridState = androidx.compose.runtime.key(category) { rememberLazyGridState() }
+     // 🔴🔥 2026-11-15 晚二轮（用户：「发现页大标题动画跟 glasmio 同步」）：
+     //   折叠驱动从「120dp 连续线性」换成 glasmio 原版**断点弹簧**：
+     //   上滑越过 56dp 一次 spring 收到折叠态（ζ.75/k228.125），回落 24dp 以下才展开。
+@@ -2827,15 +2850,29 @@
+                         )
+                     },
+                 ) {
+-                    if (collections.isEmpty()) {
+-                        EmptyOrLoading(refreshing, error, onRefresh)
+-                    } else {
+-                        CollectionGrid(
++                    CollectionGrid(
+                             values = collections,
+                             onSelect = onCollection,
+                             selectedCollectionKey = selectedCollectionKey,
+                             sharedTransitionScope = sharedTransitionScope,
+                             state = gridState,
++                            footer = if (collections.isEmpty() || onLoadMore != null) {
++                                {
++                                    if (collections.isEmpty()) DiscoveryEmptyContent(refreshing, error, onRefresh)
++                                    if (onLoadMore != null) {
++                                        androidx.compose.material3.TextButton(
++                                            onClick = onLoadMore,
++                                            enabled = !loadingMore,
++                                        ) {
++                                            Text(when {
++                                                loadingMore -> "加载中…"
++                                                error != null && collections.isNotEmpty() -> stringResource(R.string.account_retry)
++                                                else -> "加载更多"
++                                            })
++                                        }
++                                    }
++                                }
++                            } else null,
+                             // 🔴 2026-12-17：卡片展开参数链（默认 null ⇒ 旧行为不变）。
+                             cardCorner = cardCorner,
+                             onCardBounds = onCardBounds,
+@@ -2893,8 +2930,7 @@
+                                     }
+                                 }
+                             },
+-                        )
+-                    }
++                    )
+                 }
+             }
+         }
+@@ -3352,6 +3388,7 @@
+     //   大标题 + 分类栏改为**列表头部 item**（随内容滚走），不再做固定覆盖层。
+     //   官方 glasmio GlasmioPinnedListPage 同构（大标题在列表内滚 + 顶部窄 scrim）。
+     header: (androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit)? = null,
++    footer: (@Composable () -> Unit)? = null,
+     // 🔴 2026-12-17：卡片展开参数链（其他音源发现页用）。全默认 null ⇒ 既有调用点行为不变。
+     cardCorner: Dp? = null,
+     onCardBounds: ((DiscoveryCollection, Rect) -> Unit)? = null,
+@@ -3455,6 +3492,12 @@
+                     )
+                 }
+             }
++        }
++        if (footer != null) item(key = "discovery-footer", span = { GridItemSpan(maxLineSpan) }) {
++            Column(
++                Modifier.fillMaxWidth().padding(vertical = 20.dp),
++                horizontalAlignment = Alignment.CenterHorizontally,
++            ) { footer() }
+         }
+     }
+ }
+@@ -3937,22 +3980,25 @@
+         verticalArrangement = Arrangement.Center,
+         horizontalAlignment = Alignment.CenterHorizontally,
+     ) {
+-        item {
+-            if (loading) CircularProgressIndicator(color = Accent)
+-            else Column(
+-                modifier = Modifier.padding(horizontal = 32.dp),
+-                horizontalAlignment = Alignment.CenterHorizontally,
+-            ) {
+-                Text(
+-                    stringResource(if (error == null) R.string.melox_state_empty else R.string.message_load_failed),
+-                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = .72f),
+-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+-                )
+-                if (error != null) {
+-                    androidx.compose.material3.TextButton(onClick = onRetry) {
+-                        Text(stringResource(R.string.account_retry))
+-                    }
+-                }
++        item { DiscoveryEmptyContent(loading, error, onRetry) }
++    }
++}
++
++@Composable
++private fun DiscoveryEmptyContent(loading: Boolean, error: String?, onRetry: () -> Unit) {
++    if (loading) CircularProgressIndicator(color = Accent)
++    else Column(
++        modifier = Modifier.padding(horizontal = 32.dp),
++        horizontalAlignment = Alignment.CenterHorizontally,
++    ) {
++        Text(
++            stringResource(if (error == null) R.string.melox_state_empty else R.string.message_load_failed),
++            color = MaterialTheme.colorScheme.onBackground.copy(alpha = .72f),
++            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
++        )
++        if (error != null) {
++            androidx.compose.material3.TextButton(onClick = onRetry) {
++                Text(stringResource(R.string.account_retry))
+             }
+         }
+     }

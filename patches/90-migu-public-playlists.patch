@@ -1,0 +1,165 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/MusicProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/MusicProvider.kt
+@@ -358,6 +358,7 @@
+     private val awaitDynamicReady: () -> Unit = {},
+     private val playbackCacheScopes: Map<SourceId, () -> PlaybackCacheScope> = emptyMap(),
+     factories: Map<MusicSource, () -> MusicProvider> = emptyMap(),
++    private val publicCatalogProviders: Map<SourceId, MusicProvider> = emptyMap(),
+ ) {
+     private val providersBySource = buildMap<SourceId, Lazy<MusicProvider>> {
+         for (provider in providers) {
+@@ -385,7 +386,7 @@
+     operator fun get(source: MusicSource): MusicProvider? = get(SourceId.fromBuiltIn(source))
+ 
+     /** Unknown identities are unavailable, never mapped to a default provider. */
+-    operator fun get(source: SourceId): MusicProvider? = providersBySource[source]?.value ?: dynamic[source]
++    operator fun get(source: SourceId): MusicProvider? = providersBySource[source]?.value ?: publicCatalogProviders[source] ?: dynamic[source]
+ 
+     internal fun providerLifetimes() = dynamic.providerLifetimes()
+ 
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/MeloXMusicProviders.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/MeloXMusicProviders.kt
+@@ -2,10 +2,12 @@
+ 
+ import android.content.Context
+ import com.lladlam.melox.core.network.MeloXHttpClient
++import com.lladlam.melox.core.provider.migu.MiguDiscoveryProvider
+ import okhttp3.OkHttpClient
+ 
+ /** Creates provider instances that all read their authentication state locally. */
+ object MeloXMusicProviders {
++    private val miguDiscovery by lazy { MiguDiscoveryProvider() }
+     private val dynamicProviders = DynamicMusicProviders()
+     // Share live registrations without exposing any legacy provider factories.
+     val pluginsOnly = MusicProviderRegistry(
+@@ -46,6 +48,7 @@
+         registry = MusicProviderRegistry(
+             providers = emptyList(),
+             factories = legacyProviderCatalog.factories(environment),
++            publicCatalogProviders = if (forPlayback) emptyMap() else mapOf(miguDiscovery.sourceId to miguDiscovery),
+             dynamic = dynamicProviders,
+             awaitDynamicReady = { com.lladlam.melox.core.plugin.MeloXPlugins.awaitRestored() },
+             playbackCacheScopes = if (forPlayback) legacyProviderCatalog.playbackCacheScopes(context) else emptyMap(),
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/MeloXDiscoveryScreens.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/MeloXDiscoveryScreens.kt
+@@ -2107,6 +2107,14 @@
+ 
+ @Composable
+ fun MeloXExploreScreen(source: MusicSource = MusicSource.Netease) {
++    var showMigu by rememberSaveable(source.storageValue) { mutableStateOf(false) }
++    val miguSource = com.lladlam.melox.core.network.LxMiguCatalog.source
++    if (showMigu) {
++        BackHandler { showMigu = false }
++        ProviderExploreDataScreen(miguSource, onCloseCatalog = { showMigu = false })
++        return
++    }
++    val onOpenMigu = { showMigu = true }
+     if (source == MusicSource.Netease) {
+         val session = rememberNeteaseSessionStore()
+         androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+@@ -2117,14 +2125,14 @@
+             NeteaseLibraryCache.exploreKey("推荐歌单", NeteaseSessionStore.parseCookie(cookie)["MUSIC_U"].orEmpty())
+         }
+         // 切号时同时丢弃分类区块、已打开的详情和仍在等待的请求。
+-        androidx.compose.runtime.key(recommendationKey) { NeteaseExploreDataScreen(cookie, recommendationKey) }
++        androidx.compose.runtime.key(recommendationKey) { NeteaseExploreDataScreen(cookie, recommendationKey, onOpenMigu) }
+     } else {
+-        ProviderExploreDataScreen(SourceId.fromBuiltIn(source))
++        ProviderExploreDataScreen(SourceId.fromBuiltIn(source), onOpenMigu = onOpenMigu)
+     }
+ }
+ 
+ @Composable
+-private fun NeteaseExploreDataScreen(cookie: String, recommendationKey: String) {
++private fun NeteaseExploreDataScreen(cookie: String, recommendationKey: String, onOpenMigu: () -> Unit) {
+     val onDetailSelected = rememberMeloXDetailSelection()
+     val context = LocalContext.current.applicationContext
+     val cache = remember(context) { NeteaseLibraryCache(context) }
+@@ -2264,6 +2272,7 @@
+         if (MeloXSettingsRuntime.pageAppearance == MeloXPageAppearance.Sonify) {
+             SonifyExploreFeed(
+                 categories = visibleCategories.filterNot { it == "播客" },
++                onOpenMigu = onOpenMigu,
+                 load = { load(it).map { row -> DiscoveryCollection.Netease(row) } },
+                 onCollection = {
+                     onDetailSelected()
+@@ -2286,9 +2295,9 @@
+         } else {
+             MeloXExploreLayout(
+                 modifier = Modifier.fillMaxSize().meloXPageRecede { exploreRecede.value },
+-                categories = visibleCategories,
++                categories = visibleCategories + "咪咕音乐",
+                 category = category,
+-                onCategory = { category = it },
++                onCategory = { if (it == "咪咕音乐") onOpenMigu() else category = it },
+                 collections = collections,
+                 refreshing = refreshing,
+                 error = error,
+@@ -2360,13 +2369,17 @@
+ private val MeloXGridCardCornerDp = 14.dp
+ 
+ @Composable
+-internal fun ProviderExploreDataScreen(source: SourceId) {
++internal fun ProviderExploreDataScreen(
++    source: SourceId,
++    onOpenMigu: (() -> Unit)? = null,
++    onCloseCatalog: (() -> Unit)? = null,
++) {
+     val onDetailSelected = rememberMeloXDetailSelection()
+     val context = LocalContext.current.applicationContext
+     val scope = rememberCoroutineScope()
+     val provider = remember(context) { MeloXMusicProviders.create(context) }[source] ?: return
+     val home = provider as? HomeFeedCapability
+-    val pluginRails = source.builtIn == null && MeloXSettingsRuntime.pageAppearance == MeloXPageAppearance.Sonify
++    val pluginRails = source.value.startsWith("plugin:") && MeloXSettingsRuntime.pageAppearance == MeloXPageAppearance.Sonify
+     var feed by rememberRetainedPageState(source) { mutableStateOf<MusicHomeFeed?>(null) }
+     var category by rememberSaveable(source.value) { mutableStateOf("推荐歌单") }
+     var refreshing by remember(source) { mutableStateOf(false) }
+@@ -2497,7 +2510,9 @@
+     val categories = buildList {
+         add("推荐歌单")
+         if (feed?.rankings?.isNotEmpty() == true) add("排行榜")
+-        addAll(tags.keys)
++        addAll(tags.keys.filterNot { it == "咪咕音乐" || it == "返回发现" })
++        if (onOpenMigu != null) add("咪咕音乐")
++        if (onCloseCatalog != null) add("返回发现")
+     }
+     val collections = when {
+         category == "排行榜" -> feed?.rankings.orEmpty().map { DiscoveryCollection.ProviderRanking(it) }
+@@ -2578,7 +2593,13 @@
+             modifier = Modifier.fillMaxSize(),
+             categories = categories,
+             category = category,
+-            onCategory = { category = it },
++            onCategory = {
++                when {
++                    it == "咪咕音乐" && onOpenMigu != null -> onOpenMigu()
++                    it == "返回发现" && onCloseCatalog != null -> onCloseCatalog()
++                    else -> category = it
++                }
++            },
+             collections = collections,
+             refreshing = if (tagId != null) tagLoading else refreshing,
+             error = if (tagId != null) tagError else if (home == null) "${source.displayName} 暂未提供发现数据" else error,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/SonifyExploreFeed.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/SonifyExploreFeed.kt
+@@ -89,6 +89,7 @@
+     categories: List<String>,
+     plugin: com.lladlam.melox.core.music.model.SourceId? = null,
+     load: suspend (String) -> List<DiscoveryCollection>,
++    onOpenMigu: (() -> Unit)? = null,
+     onCollection: (DiscoveryCollection) -> Unit,
+     // 2026-12-16：AM 外观「点卡片 -> 详情页」卡片展开（与首页 / 资料库同一套）。
+     sourceArtworkHiddenKey: String? = null,
+@@ -187,6 +188,11 @@
+                             if (plugin != null) item("extensions") {
+                                 com.lladlam.melox.ui.plugin.PluginUiEntries(com.lladlam.melox.core.plugin.PluginUiSlot.Explore, owner = plugin, groupedRows = true)
+                                 if (categories.isEmpty()) Text("此音源未提供发现内容", Modifier.padding(20.dp))
++                            }
++                            if (onOpenMigu != null) item("migu-catalog") {
++                                com.lladlam.melox.ui.glass.MeloXIosListRow(
++                                    title = "咪咕音乐", onClick = onOpenMigu, showTopSeparator = false,
++                                )
+                             }
+                             categories.forEach { category ->
+                                 item("section-$category") {

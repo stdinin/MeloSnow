@@ -68,6 +68,7 @@ class LxKugouCatalogTest {
                 """{"status":1,"data":{"tagids":{"a":{"data":[{"id":9,"name":"摇滚"},{"id":8,"name":"摇滚"},{"id":6,"name":"排行榜"}]}}}}"""
             } else {
                 assertEquals("9", url.queryParameter("c"))
+                assertEquals("2", url.queryParameter("p"))
                 """{"status":1,"special_db":[{"specialid":26,"specialname":"B"}]}"""
             }
             okhttp3.Response.Builder().request(chain.request()).code(200).message("OK")
@@ -75,7 +76,7 @@ class LxKugouCatalogTest {
         }.build()
         val catalog = LxKugouCatalog(http) { null }
         assertEquals(mapOf("摇滚" to 9L), catalog.categories())
-        assertEquals(26L, kgPublicId(catalog.specials(9).single()))
+        assertEquals(26L, kgPublicId(catalog.specials(9, page = 2).items.single()))
     }
     @Test fun albumSearchKeepsWirePageAndNeverConsultsAUser() = kotlinx.coroutines.runBlocking {
         val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
