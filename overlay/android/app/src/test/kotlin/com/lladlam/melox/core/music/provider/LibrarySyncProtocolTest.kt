@@ -59,6 +59,12 @@ class LibrarySyncProtocolTest {
         assertEquals(1L, LibrarySyncProtocol.nextCounter(emptyList(), 0))
     }
 
+    @Test fun logicalClockOverflowIsRejected() {
+        assertTrue(runCatching {
+            LibrarySyncProtocol.nextCounter(emptyList(), Long.MAX_VALUE)
+        }.isFailure)
+    }
+
     @Test fun malformedVersionsAndUnsafeBoundsAreRejected() {
         val valid = LibrarySyncEnvelope("device_A001", 1, listOf(op())).encode().decodeToString()
         assertTrue(runCatching {
