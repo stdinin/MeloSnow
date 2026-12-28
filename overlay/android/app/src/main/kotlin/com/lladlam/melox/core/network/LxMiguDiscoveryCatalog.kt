@@ -62,7 +62,12 @@ internal class LxMiguDiscoveryCatalog(
     }
 
     /** LX's two list templates use the site's fixed 30-card pages, with no real total. */
-    suspend fun playlists(page: Int, tagId: String? = null): MusicPage<MusicPlaylistSummary> {
+    suspend fun playlists(
+        page: Int,
+        tagId: String? = null,
+        // Caller owns the query/category-scoped history; do not leak it across different screens.
+        seenIds: Set<MusicResourceId> = emptySet(),
+    ): MusicPage<MusicPlaylistSummary> {
         require(page > 0)
         require(tagId == null || idText(tagId) == tagId)
         val url = if (tagId == null) {
@@ -107,7 +112,8 @@ internal class LxMiguDiscoveryCatalog(
         }
         // No invented total (LX upstream uses 99999). Short pages may still
         // have a next page; the first truly empty response ends navigation.
-        return MusicPage(items.distinctBy { it.id }, page, 30, total = null, hasMore = rawCards > 0)
+        val unique = items.distinctBy { it.id }.filterNot { it.id in seenIds }
+        return MusicPage(unique, page, 30, total = null, hasMore = rawCards > 0)
     }
 
     suspend fun playlistDetail(id: MusicResourceId, page: Int, size: Int): MusicPlaylistDetail = coroutineScope {

@@ -43,6 +43,20 @@ class LxMiguDiscoveryCatalogTest {
         assertEquals("42", seen.last().url.queryParameter("tagId"))
     }
 
+    @Test fun overlappingUpstreamPagesRetainOnlyNovelCardsWithoutLosingContinuation() = runBlocking {
+        val seen = CopyOnWriteArrayList<Request>()
+        val catalog = LxMiguDiscoveryCatalog(client(seen) { req ->
+            if (req.url.queryParameter("pageNo") == "1")
+                """{"code":"000000","data":{"contents":[{"resType":"2021","resId":1,"txt":"A"},{"resType":"2021","resId":2,"txt":"B"}]}}"""
+            else
+                """{"code":"000000","data":{"contents":[{"resType":"2021","resId":2,"txt":"B"},{"resType":"2021","resId":3,"txt":"C"}]}}"""
+        })
+        val first = catalog.playlists(1)
+        val next = catalog.playlists(2, seenIds = first.items.map { it.id }.toSet())
+        assertEquals(listOf("3"), next.items.map { it.id.value })
+        assertTrue(next.hasMore)
+    }
+
     @Test fun playlistDetailAndRankingReturnMetadataWithoutFetchingMedia() = runBlocking {
         val seen = CopyOnWriteArrayList<Request>()
         val catalog = LxMiguDiscoveryCatalog(client(seen) { req ->
