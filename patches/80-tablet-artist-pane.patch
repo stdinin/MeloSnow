@@ -1,0 +1,21 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/artist/ArtistDetail.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/artist/ArtistDetail.kt
+@@ -195,9 +195,15 @@
+     ArtistPresentationCache.initialize(app)
+ 
+     val configuration = LocalConfiguration.current
+-    val screenWidthDp = configuration.screenWidthDp.toFloat()
+-    val screenHeightDp = configuration.screenHeightDp.toFloat()
+-    val isTablet = configuration.smallestScreenWidthDp >= 600
++    val density = LocalDensity.current
++    val pane = com.lladlam.melox.ui.layout.LocalMeloXPaneSize.current
++        .takeIf { com.lladlam.melox.ui.layout.LocalMeloXListDetail.current }
++    val screenWidthDp = pane?.let { with(density) { it.width.toDp().value } }
++        ?: configuration.screenWidthDp.toFloat()
++    val screenHeightDp = pane?.let { with(density) { it.height.toDp().value } }
++        ?: configuration.screenHeightDp.toFloat()
++    val isTablet = if (pane != null) minOf(screenWidthDp, screenHeightDp) >= 600
++        else configuration.smallestScreenWidthDp >= 600
+     val portraitTablet = isTablet && screenWidthDp <= screenHeightDp
+     val isLandscape = screenWidthDp > screenHeightDp
+     val heroAspect = when {
