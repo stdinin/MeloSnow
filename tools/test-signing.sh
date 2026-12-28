@@ -77,7 +77,7 @@ bash tools/setup-signing.sh
 [[ $original == "$(sha256sum "$temp/key/melosnow.p12")" ]]
 
 # Create valid minimal ZIP fixtures as APKs
-python3 - "$temp/build/debug/app-arm64-v8a-debug.apk" "$temp/build/debug/app-universal-debug.apk" <<'PY'
+python3 - "$temp/build/debug/app-arm64-v8a-debug.apk" "$temp/build/debug/app-armeabi-v7a-debug.apk" "$temp/build/debug/app-universal-debug.apk" <<'PY'
 import sys, zipfile
 for path in sys.argv[1:]:
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -87,13 +87,16 @@ PY
 
 export MOCK_CERT=$(cat "$temp/pin")
 
-# 2. Preview mode with Build-Tools 37 V2 format
+# 2. Preview mode with Build-Tools 37 V2 format and publish filter
 unset MELOSNOW_SIGNING_KEYSTORE_B64 MELOSNOW_SIGNING_PASSWORD MELOSNOW_SIGNER_SHA256
 MOCK_APKSIGNER_FORMAT=v2_37 MELOSNOW_EXPECTED_APPLICATION_ID=io.github.stdinin.melosnow.dev \
+  MELOSNOW_PUBLISH_FILTER='(arm64-v8a|universal)' \
   bash tools/publish-debug-apks.sh "$temp/build/debug" "$temp/sdk"
 grep -q '^mode=preview$' "$temp/build/published/signing-report.txt"
 grep -q '^signing_mode=preview$' "$temp/build/published/BUILD-INFO.txt"
 grep -q 'applicationId=io.github.stdinin.melosnow.dev' "$temp/build/published/BUILD-INFO.txt"
+[[ ! -e "$temp/build/published/app-armeabi-v7a-debug.apk" ]]
+! grep -q 'armeabi-v7a' "$temp/build/published/SHA256SUMS"
 (cd "$temp/build/published" && sha256sum -c SHA256SUMS >/dev/null)
 rm -rf "$temp/build/published"
 

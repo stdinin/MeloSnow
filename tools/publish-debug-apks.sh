@@ -47,7 +47,16 @@ extract_cert_sha256s() {
 shopt -s nullglob
 raw_apks=("$input"/*.apk)
 (( ${#raw_apks[@]} > 0 )) || { echo "No APK to publish in $input" >&2; exit 1; }
-mapfile -t apks < <(printf '%s\n' "${raw_apks[@]}" | LC_ALL=C sort)
+publish_filter=${MELOSNOW_PUBLISH_FILTER:-}
+filtered_apks=()
+for candidate in "${raw_apks[@]}"; do
+    cname=${candidate##*/}
+    if [[ -z $publish_filter || $cname =~ $publish_filter ]]; then
+        filtered_apks+=("$candidate")
+    fi
+done
+(( ${#filtered_apks[@]} > 0 )) || { echo "No APK matched MELOSNOW_PUBLISH_FILTER='$publish_filter' in $input" >&2; exit 1; }
+mapfile -t apks < <(printf '%s\n' "${filtered_apks[@]}" | LC_ALL=C sort)
 
 git_commit=${GITHUB_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}
 git_ref=${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)}

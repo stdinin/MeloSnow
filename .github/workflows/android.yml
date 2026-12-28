@@ -57,6 +57,7 @@ jobs:
         env:
           MELOSNOW_BUILD_MODE: debug
           MELOSNOW_EXPECTED_APPLICATION_ID: io.github.stdinin.melosnow.dev
+          MELOSNOW_PUBLISH_FILTER: (arm64-v8a|universal)
           MELOSNOW_SIGNING_KEYSTORE_B64: ${{ secrets.MELOSNOW_SIGNING_KEYSTORE_B64 }}
           MELOSNOW_SIGNING_PASSWORD: ${{ secrets.MELOSNOW_SIGNING_PASSWORD }}
           MELOSNOW_SIGNER_SHA256: ${{ vars.MELOSNOW_SIGNER_SHA256 }}
@@ -67,6 +68,7 @@ jobs:
           MELOSNOW_BUILD_MODE: release
           MELOSNOW_RESIGN: 'false'
           MELOSNOW_EXPECTED_APPLICATION_ID: io.github.stdinin.melosnow
+          MELOSNOW_PUBLISH_FILTER: (arm64-v8a|universal)
           MELOSNOW_SIGNER_SHA256: ${{ vars.MELOSNOW_SIGNER_SHA256 }}
         run: bash tools/publish-debug-apks.sh .work/release/android/app/build/outputs/apk/release "$ANDROID_HOME/build-tools/37.0.0"
       - name: Publish baseline or branch preview APK
@@ -74,6 +76,7 @@ jobs:
         env:
           MELOSNOW_BUILD_MODE: ${{ matrix.mode }}
           MELOSNOW_EXPECTED_APPLICATION_ID: ${{ matrix.mode == 'baseline' && 'com.lladlam.melox.android.dev' || 'io.github.stdinin.melosnow.dev' }}
+          MELOSNOW_PUBLISH_FILTER: (arm64-v8a|universal)
         run: bash tools/publish-debug-apks.sh .work/${{ matrix.mode }}/android/app/build/outputs/apk/debug "$ANDROID_HOME/build-tools/37.0.0"
       - name: Write build summary
         if: always()
