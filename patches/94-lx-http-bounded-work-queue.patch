@@ -1,0 +1,126 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -18,7 +18,6 @@
+ import java.util.concurrent.ConcurrentLinkedQueue
+ import java.util.concurrent.CountDownLatch
+ import java.util.concurrent.TimeUnit
+-import java.util.concurrent.Executors
+ import java.util.concurrent.TimeoutException
+ import java.util.concurrent.atomic.AtomicBoolean
+ import java.util.concurrent.atomic.AtomicReference
+@@ -76,6 +75,7 @@
+ class LxUserRuntime internal constructor(
+     private val httpClient: OkHttpClient,
+     private val initializationTimeoutMs: Long,
++    private val workPool: LxHttpWorkPool = httpPool,
+ ) : Closeable {
+     constructor(
+         httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.thirdPartyAndMedia,
+@@ -91,6 +91,7 @@
+     private val activeCalls = ConcurrentHashMap<Int, Call>()
+     // Requests count as initialization work even before an HTTP worker starts them.
+     private val pendingHttpRequests = ConcurrentHashMap.newKeySet<Int>()
++    private val pendingHttpJobs = ConcurrentHashMap<Int, Runnable>()
+     private var nextCallId = 1
+     private val timers = ConcurrentHashMap<Int, Pair<Long, JSCallFunction>>()
+     private var nextTimerId = 1
+@@ -524,6 +525,7 @@
+         val cancellation = LxHttpCancellation()
+         val cancel: () -> Unit = {
+             cancellation.cancel()
++            pendingHttpJobs.remove(callId)?.let(workPool::remove)
+             pendingHttpRequests.remove(callId)
+             synchronized(drainSignal) { drainSignal.notifyAll() }
+         }
+@@ -539,21 +541,20 @@
+             return cancel
+         }
+ 
+-        pendingHttpRequests.add(callId)
+-        httpPool.execute {
++        val task = Runnable {
+             var call: Call? = null
+             try {
+-                if (closed.get() || cancellation.cancelled) return@execute
++                if (closed.get() || cancellation.cancelled) return@Runnable
+                 call = httpClient.newBuilder().callTimeout(prepared.timeoutMs, TimeUnit.MILLISECONDS).build()
+                     .newCall(prepared.request)
+-                if (!cancellation.attach(call::cancel)) return@execute
++                if (!cancellation.attach(call::cancel)) return@Runnable
+                 activeCalls[callId] = call
+                 if (closed.get()) {
+                     call.cancel()
+-                    return@execute
++                    return@Runnable
+                 }
+                 call.execute().use { response ->
+-                    if (call.isCanceled()) return@execute
++                    if (call.isCanceled()) return@Runnable
+                     val rawBytes = response.body.readLxResponseBytes()
+                     val parsedBody: Any? = if (prepared.binary) rawBytes else parseResponseBody(rawBytes.toString(Charsets.UTF_8))
+                     Log.i(
+@@ -575,15 +576,28 @@
+                     enqueueHttpResponse(HttpResponse(cancellation, callback, null, result, parsedBody))
+                 }
+             } catch (error: Throwable) {
+-                if (call?.isCanceled() == true || closed.get()) return@execute
++                if (call?.isCanceled() == true || closed.get()) return@Runnable
+                 Log.w(TAG, "LX HTTP failed error=${error.javaClass.simpleName}: ${error.message.safeLogMessage()}")
+                 enqueueHttpResponse(HttpResponse(cancellation, callback, error.message ?: "request failed", null, null))
+             } finally {
+                 cancellation.detach()
+                 call?.let { activeCalls.remove(callId, it) }
++                pendingHttpJobs.remove(callId)
+                 pendingHttpRequests.remove(callId)
+                 synchronized(drainSignal) { drainSignal.notifyAll() }
+             }
++        }
++        pendingHttpRequests.add(callId)
++        pendingHttpJobs[callId] = task
++        if (!workPool.submit(task)) {
++            pendingHttpJobs.remove(callId)
++            pendingHttpRequests.remove(callId)
++            enqueueHttpResponse(HttpResponse(cancellation, callback, "LX HTTP request queue is full", null, null))
++        } else if (closed.get() || cancellation.cancelled) {
++            // Closing can race admission before the executor sees the task.
++            workPool.remove(task)
++            pendingHttpJobs.remove(callId)
++            pendingHttpRequests.remove(callId)
+         }
+         return cancel
+     }
+@@ -669,9 +683,11 @@
+     }
+ 
+     private fun enqueueHttpResponse(response: HttpResponse) {
+-        if (closed.get()) return
+-        pendingHttpResponses.add(response)
+-        synchronized(drainSignal) { drainSignal.notifyAll() }
++        synchronized(drainSignal) {
++            if (closed.get() || response.cancellation.cancelled) return
++            pendingHttpResponses.add(response)
++            drainSignal.notifyAll()
++        }
+     }
+ 
+     private fun processPendingHttpResponses() {
+@@ -926,6 +942,8 @@
+         if (closed.compareAndSet(false, true)) {
+             activeCalls.values.forEach { it.cancel() }
+             activeCalls.clear()
++            pendingHttpJobs.values.forEach(workPool::remove)
++            pendingHttpJobs.clear()
+             pendingHttpRequests.clear()
+             synchronized(drainSignal) { drainSignal.notifyAll() }
+             runtimeThread.close {
+@@ -939,9 +957,7 @@
+     companion object {
+         private val sessions = LxRuntimeSessions<LxUserRuntime> { !it.closed.get() }
+         private val random = SecureRandom()
+-        private val httpPool = Executors.newFixedThreadPool(4) { runnable ->
+-            Thread(runnable, "melox-lx-http").apply { isDaemon = true }
+-        }
++        private val httpPool = LxHttpWorkPool()
+         private val LX_SOURCES = setOf("kw", "kg", "tx", "wy", "mg", "local")
+         private val SUPPORT_LX_QUALITIES = LX_QUALITY_ORDER
+         // LX only lets 'local' serve lyric/pic; MeloX keeps those actions for
