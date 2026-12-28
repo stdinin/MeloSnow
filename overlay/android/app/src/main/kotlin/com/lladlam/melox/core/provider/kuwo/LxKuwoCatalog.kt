@@ -1,9 +1,8 @@
 package com.lladlam.melox.core.provider.kuwo
 
 import com.lladlam.melox.core.music.model.*
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.runInterruptible
+import com.lladlam.melox.core.network.lxCatalogCall
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -17,12 +16,11 @@ import java.util.concurrent.TimeUnit
 internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObject) -> MusicTrack?) {
     private val http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false).callTimeout(12, TimeUnit.SECONDS).build()
 
-    private suspend fun raw(url: HttpUrl): String = runInterruptible(Dispatchers.IO) {
-        http.newCall(Request.Builder().url(url).build()).execute().use {
+    private suspend fun raw(url: HttpUrl): String =
+        lxCatalogCall(http, Request.Builder().url(url).build()) {
             if (!it.isSuccessful) throw IOException("LX kw HTTP " + it.code)
             kwDecodePayload(it.body)
         }
-    }
 
     private suspend fun read(url: HttpUrl) = JSONObject(raw(url))
 
