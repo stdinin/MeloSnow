@@ -95,6 +95,36 @@ class MiguDiscoveryProviderTest {
         assertEquals(2, calls)
     }
 
+    @Test
+    fun ranksAreLocalAndChartSongsUseLegacyMiguMetadataWithoutRepeatingTheRequest() = runBlocking {
+        var requests = 0
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests++
+            assertEquals("27553319", request.url.queryParameter("columnId"))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body("""{"code":"000000","columnInfo":{"contents":[{"objectInfo":{
+                    "songId":"chart1","copyrightId":"fixture1","songName":"Chart Fixture","length":"02:15",
+                    "artists":[{"name":"Chart Artist"}],"albumImgs":[{"img":"https://example.test/a.jpg"}],
+                    "newRateFormats":[{"formatType":"SQ","androidSize":12345}]
+                }}]}}""".toResponseBody()).build()
+        }.build()
+        val catalog = MiguDiscoveryProvider(client)
+        assertEquals(10, catalog.rankings(1, 30).items.size)
+        assertEquals(2, catalog.rankings(5, 2).items.size)
+        assertEquals(0, requests)
+        val chart = catalog.rankings(1, 30).items.first()
+        val result = catalog.rankingTracks(chart, 1, 1)
+        val track = result.items.single()
+        assertEquals("chart1.fixture1", track.id.value)
+        assertEquals(135_000L, track.durationMs)
+        assertEquals("Chart Artist", track.artistText)
+        assertEquals(com.lladlam.melox.core.music.model.AudioQualityTier.Lossless, track.bestQuality)
+        assertFalse(result.hasMore)
+        assertTrue(catalog.rankingTracks(chart, 2, 1).items.isEmpty())
+        assertEquals(1, requests)
+    }
+
     private fun provider(response: (Request) -> String): MiguDiscoveryProvider =
         MiguDiscoveryProvider(OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()

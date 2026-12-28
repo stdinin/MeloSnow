@@ -4,12 +4,15 @@ import com.lladlam.melox.core.music.model.MusicHomeFeed
 import com.lladlam.melox.core.music.model.MusicPage
 import com.lladlam.melox.core.music.model.MusicPlaylistDetail
 import com.lladlam.melox.core.music.model.MusicPlaylistSummary
+import com.lladlam.melox.core.music.model.MusicRankingSummary
 import com.lladlam.melox.core.music.model.MusicResourceId
+import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.provider.HomeFeedCapability
 import com.lladlam.melox.core.music.provider.MusicCapability
 import com.lladlam.melox.core.music.provider.MusicProvider
 import com.lladlam.melox.core.music.provider.PlaylistCatalogCapability
 import com.lladlam.melox.core.music.provider.PlaylistCategoryReader
+import com.lladlam.melox.core.music.provider.RankingCatalogCapability
 import com.lladlam.melox.core.network.LX_SONG_RESPONSE_LIMIT
 import com.lladlam.melox.core.network.LxMiguCatalog
 import com.lladlam.melox.core.network.lxCatalogCall
@@ -26,17 +29,87 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 // Public endpoints and response shapes adapted from LX Mobile c7ea485 and
-// LX Desktop 84b4638, musicSdk/mg/songList.js (Apache-2.0).
+// LX Desktop 84b4638, musicSdk/mg/{songList,leaderboard,musicInfo}.js (Apache-2.0).
 internal class MiguDiscoveryProvider(
     private val http: OkHttpClient = OkHttpClient.Builder().cookieJar(CookieJar.NO_COOKIES)
         .followRedirects(false).followSslRedirects(false).callTimeout(10, TimeUnit.SECONDS).build(),
-) : MusicProvider, HomeFeedCapability, PlaylistCatalogCapability, PlaylistCategoryReader {
+) : MusicProvider, HomeFeedCapability, PlaylistCatalogCapability, PlaylistCategoryReader, RankingCatalogCapability {
     override val sourceId = LxMiguCatalog.source
     override val displayName = "咪咕音乐"
-    override val capabilities = setOf(MusicCapability.HomeRecommendations, MusicCapability.Playlists)
+    override val capabilities = setOf(MusicCapability.HomeRecommendations, MusicCapability.Playlists, MusicCapability.Rankings)
 
     override suspend fun homeFeed(playlistLimit: Int, newSongLimit: Int, rankingLimit: Int): MusicHomeFeed =
-        MusicHomeFeed(recommendedPlaylists = if (playlistLimit > 0) playlists(1, playlistLimit).items else emptyList())
+        MusicHomeFeed(
+            recommendedPlaylists = if (playlistLimit > 0) playlists(1, playlistLimit).items.take(playlistLimit) else emptyList(),
+            rankings = chartCatalog.take(rankingLimit),
+        )
+
+    // The active upstream directory is a fixed list. Only the song lists use the network.
+    internal val chartCatalog = listOf(
+        "27553319" to "新歌榜",
+        "27186466" to "热歌榜",
+        "27553408" to "原创榜",
+        "75959118" to "音乐风向榜",
+        "76557036" to "彩铃分贝榜",
+        "76557745" to "会员臻爱榜",
+        "23189800" to "港台榜",
+        "23189399" to "内地榜",
+        "19190036" to "欧美榜",
+        "83176390" to "国风金曲榜",
+    ).map { (id, name) -> MusicRankingSummary(MusicResourceId(sourceId, id), name) }
+
+    override suspend fun rankings(page: Int, pageSize: Int): MusicPage<MusicRankingSummary> {
+        require(page > 0 && pageSize > 0)
+        val from = ((page.toLong() - 1) * pageSize).coerceAtMost(chartCatalog.size.toLong()).toInt()
+        return MusicPage(chartCatalog.drop(from).take(pageSize), page, pageSize, chartCatalog.size.toLong())
+    }
+
+    override suspend fun rankingTracks(ranking: MusicRankingSummary, page: Int, pageSize: Int): MusicPage<MusicTrack> {
+        require(page > 0 && pageSize > 0 && chartCatalog.any { it.id == ranking.id })
+        if (page > 1) return MusicPage(emptyList(), page, pageSize, hasMore = false)
+        val rows = read(
+            "MIGUM2.0/v1.0/content/querycontentbyId.do",
+            "columnId" to ranking.id.value, "needAll" to "0",
+        ).getJSONObject("columnInfo").getJSONArray("contents")
+        val tracks = JSONArray()
+        for (row in rows.objects()) {
+            row.optJSONObject("objectInfo")?.let { tracks.put(chartSong(it)) }
+        }
+        // The upstream request has no offset and returns the complete chart.
+        val items = parseTracks(tracks, page, pageSize)
+        return MusicPage(items, page, pageSize, items.size.toLong(), hasMore = false)
+    }
+
+    private fun chartSong(row: JSONObject): JSONObject {
+        val formats = JSONArray()
+        for (format in row.optJSONArray("newRateFormats").objects()) {
+            formats.put(JSONObject().put("formatType", format.optString("formatType"))
+                .put("asize", format.optLong("size")).put("isize", format.optLong("androidSize")))
+        }
+        val normalized = JSONObject()
+        for (field in listOf("songId", "copyrightId", "album", "albumId", "lrcUrl", "mrcUrl", "trcUrl", "isrc", "ISRC")) {
+            normalized.put(field, row.opt(field))
+        }
+        return normalized
+            .put("name", row.text("songName"))
+            .put("singerList", row.optJSONArray("artists"))
+            .put("img1", row.optJSONArray("albumImgs")?.optJSONObject(0)?.text("img"))
+            .put("duration", chartDuration(row.text("length")))
+            .put("audioFormats", formats)
+    }
+
+    private fun chartDuration(value: String?): Long? {
+        val parts = value?.split(':')?.takeIf { it.size in 2..3 } ?: return null
+        val numbers = parts.map { it.toLongOrNull()?.takeIf { part -> part in 0..1440 } ?: return null }
+        if (numbers.drop(1).any { it >= 60 }) return null
+        return numbers.fold(0L) { seconds, part -> seconds * 60 + part }.takeIf { it in 1..86_400 }
+    }
+
+    private fun parseTracks(rows: JSONArray, page: Int, size: Int): List<MusicTrack> =
+        LxMiguCatalog.parse(
+            JSONObject().put("code", "000000").put("songResultData", JSONObject().put("resultList", rows)),
+            page, size,
+        ).items
 
     override suspend fun playlists(page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
         playlistPage(tag = null, page = page)
@@ -106,14 +179,10 @@ internal class MiguDiscoveryProvider(
             ).getJSONObject("data")
             val rows = songs.getJSONArray("songList")
             val total = songs.optLong("totalCount", -1L).takeIf { it >= 0 && (it > 0 || rows.length() == 0) }
-            val result = LxMiguCatalog.parse(
-                JSONObject().put("code", "000000").put("songResultData", JSONObject().put("resultList", rows)),
-                page, size,
-            )
             val summary = metadata?.await() ?: playlist
             MusicPlaylistDetail(
                 summary.copy(trackCount = total?.takeIf { it <= Int.MAX_VALUE }?.toInt() ?: summary.trackCount),
-                result.items,
+                parseTracks(rows, page, size),
                 total,
                 hasMore = rows.length() > 0 && (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)),
             )

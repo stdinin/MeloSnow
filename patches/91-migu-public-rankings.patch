@@ -1,0 +1,32 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/MeloXDiscoveryScreens.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/discovery/MeloXDiscoveryScreens.kt
+@@ -2507,15 +2507,17 @@
+             }
+         }
+     }
++    val rankings = (provider as? com.lladlam.melox.core.provider.migu.MiguDiscoveryProvider)?.chartCatalog
++        ?: feed?.rankings.orEmpty()
+     val categories = buildList {
++        if (onCloseCatalog != null) add("返回发现")
+         add("推荐歌单")
+-        if (feed?.rankings?.isNotEmpty() == true) add("排行榜")
++        if (rankings.isNotEmpty()) add("排行榜")
+         addAll(tags.keys.filterNot { it == "咪咕音乐" || it == "返回发现" })
+         if (onOpenMigu != null) add("咪咕音乐")
+-        if (onCloseCatalog != null) add("返回发现")
+     }
+     val collections = when {
+-        category == "排行榜" -> feed?.rankings.orEmpty().map { DiscoveryCollection.ProviderRanking(it) }
++        category == "排行榜" -> rankings.map { DiscoveryCollection.ProviderRanking(it) }
+         tagId != null -> taggedRows.map { DiscoveryCollection.ProviderPlaylist(it) }
+         else -> feed?.recommendedPlaylists.orEmpty().map { DiscoveryCollection.ProviderPlaylist(it) }
+     }
+@@ -2602,7 +2604,7 @@
+             },
+             collections = collections,
+             refreshing = if (tagId != null) tagLoading else refreshing,
+-            error = if (tagId != null) tagError else if (home == null) "${source.displayName} 暂未提供发现数据" else error,
++            error = if (category == "排行榜" && rankings.isNotEmpty()) null else if (tagId != null) tagError else if (home == null) "${source.displayName} 暂未提供发现数据" else error,
+             onRefresh = {
+                 if (tagId != null) tagReload++ else {
+                     retryTags++
