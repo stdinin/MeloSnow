@@ -152,9 +152,13 @@ internal object ImportedPlaylists {
     fun restoreTransfer(app: Context, incoming: TransferPlaylist): Boolean {
         require(LibraryTransfer.playlistKey(incoming.key))
         val dest = file(app, incoming.key)
+        val hadSnapshot = dest.hasSnapshotFiles()
         val old = try {
             readTransferPlaylist(dest, incoming.key, LibraryTransfer.maxRows)
-        } catch (_: java.io.FileNotFoundException) { null }
+        } catch (missing: java.io.FileNotFoundException) {
+            if (hadSnapshot || dest.hasSnapshotFiles()) throw missing
+            null
+        }
         // A key may be imported without a local account login, but it is never a write grant.
         // Reject an inconsistent key instead of replacing another source's existing list.
         require(old == null || old.row.id == incoming.row.id) { "歌单快照标识冲突" }

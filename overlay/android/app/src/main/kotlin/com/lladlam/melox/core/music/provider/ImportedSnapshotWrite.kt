@@ -3,6 +3,7 @@ package com.lladlam.melox.core.music.provider
 import android.util.AtomicFile
 import java.io.BufferedReader
 import java.io.IOException
+import java.io.File
 
 /** Verify exact committed rows, including order and the absence of stale trailing rows. */
 internal fun confirmImportedLines(reader: BufferedReader, expected: Sequence<String>) {
@@ -33,3 +34,8 @@ internal fun writeImportedLines(file: AtomicFile, lines: () -> Sequence<String>,
     // Outside the rollback block: finishWrite has already closed and committed the stream.
     file.openRead().bufferedReader(Charsets.UTF_8).use { confirmImportedLines(it, lines()) }
 }
+
+
+/** An inaccessible existing AtomicFile is different from a missing snapshot. */
+internal fun AtomicFile.hasSnapshotFiles(): Boolean = baseFile.exists() ||
+    File(baseFile.path + ".bak").exists() || File(baseFile.path + ".new").exists()

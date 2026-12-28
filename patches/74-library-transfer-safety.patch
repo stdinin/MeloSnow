@@ -1,0 +1,11 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
+@@ -92,7 +92,7 @@
+                 val report = withContext(Dispatchers.IO) {
+                     val resolver = app.contentResolver
+                     if (exporting) {
+-                        requireNotNull(resolver.openOutputStream(uri, "wt")).use { LibraryTransfer.export(app, it) }
++                        LibraryTransfer.export(app) { requireNotNull(resolver.openOutputStream(uri, "wt")) }
+                     } else {
+                         requireNotNull(resolver.openInputStream(uri)).use { LibraryTransfer.restore(app, it) }
+                     }

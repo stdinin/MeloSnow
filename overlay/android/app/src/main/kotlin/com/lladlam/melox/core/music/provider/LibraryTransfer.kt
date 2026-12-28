@@ -195,7 +195,17 @@ internal object LibraryTransfer {
         return LibrarySnapshot(favorites, playlists, collections)
     }
 
-    fun export(app: Context, output: OutputStream): Report {
+    internal fun writeSnapshot(snapshot: LibrarySnapshot, openOutput: () -> OutputStream) {
+        // Validate/encode before opening a truncating SAF stream. An invalid local snapshot
+        // must not overwrite a user's existing export document.
+        val bytes = encodeSnapshot(snapshot)
+        openOutput().use { output ->
+            output.write(bytes)
+            output.flush()
+        }
+    }
+
+    fun export(app: Context, openOutput: () -> OutputStream): Report {
         val favorites = MeloXUnifiedFavorites.tracks(app)
         require(favorites.size <= maxRows)
         val playlists = ImportedPlaylists.transferSnapshots(app, maxRows - favorites.size, maxFiles)
@@ -203,8 +213,7 @@ internal object LibraryTransfer {
             maxRows - favorites.size - playlists.sumOf { it.tracks.size }, maxFiles - playlists.size)
         val raw = LibrarySnapshot(favorites, playlists, collections)
         val clean = portableSnapshot(raw)
-        output.write(encodeSnapshot(clean))
-        output.flush()
+        writeSnapshot(clean, openOutput)
         return Report(clean.favorites.size, favorites.size - clean.favorites.size + playlists.size - clean.playlists.size +
             collections.size - clean.collections.size, clean.playlists.size, clean.collections.sumOf { it.rows.size })
     }

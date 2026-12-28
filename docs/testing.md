@@ -136,3 +136,7 @@ bash tools/device-smoke.sh <设备序列号>
 构建要求与 Android CI 一致（JDK 17，SDK 37.1 / build-tools 37.0.0 / NDK 29.0.14206865）。脚本显式选择 ABI 和设备，安装前用 aapt 检查两个包名；使用独立 `io.github.stdinin.melosnow.deviceqa` 及其测试包，不卸载或覆盖正常安装。依次验证合成搜索响应、LX QuickJS JNI 回调/二进制缓冲、AtomicFile 收藏快照写入失败回滚、资料库快照幂等合并与收藏设置保留。如果五个测试没有全部通过，返回非零退出码。输出日志位于 `.work/prepare/android/device-smoke.log`。设备测试包可能留在设备上，可手动卸载 QA 专用包。
 
 这些设备用例不请求真实歌曲、不导入真实账号，也不验证界面与线上音源。需要另行在 Xiaomi 13 和 Redmi Pad Pro 上按上面的真机待验收清单测试。当前开发环境未连接 Android 设备，不能将脚本准备完成等同于真机通过。
+
+## 夜间开发合并基线
+
+[合并提交 87fc042](https://github.com/stdinin/MeloSnow/commit/87fc042bcac167de6b124c6748c93b5f0ef4c0a0) 的 [Android CI #99](https://github.com/stdinin/MeloSnow/actions/runs/52219825957) 完成 JVM 测试和 APK 构建。下载归档并验证 SHA-256（34981d2b1c008eba5b2c615a60a1457b1bbccab1bca8cd9c37c631c4e76431ef）及 ZIP 完整性；362 份 JUnit XML 共 1693 项，1688 通过、5 跳过、0 失败、0 错误。这是合并基线，不代表后续固定签名、平板布局和资料库迁移代码已通过 CI 或设备测试。

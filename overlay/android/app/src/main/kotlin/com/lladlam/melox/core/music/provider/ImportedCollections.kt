@@ -92,13 +92,18 @@ internal object ImportedCollections {
         require(LibraryTransfer.collectionKey(incoming.key))
         if (incoming.rows.isEmpty()) return 0
         val path = File(dir(app), incoming.key)
-        val previous = try { read(path) } catch (_: java.io.FileNotFoundException) { emptyList() }
+        val dest = AtomicFile(path)
+        val hadSnapshot = dest.hasSnapshotFiles()
+        val previous = try { read(path) } catch (missing: java.io.FileNotFoundException) {
+            if (hadSnapshot || dest.hasSnapshotFiles()) throw missing
+            emptyList()
+        }
         val source = incoming.rows.first().id.sourceId
         require((previous + incoming.rows).all { it.id.sourceId == source }) { "收藏快照标识冲突" }
         val updated = (previous + incoming.rows).distinctBy { it.id }
         if (updated == previous) return 0
         require(updated.size <= LibraryTransfer.maxRows)
-        writeImportedLines(AtomicFile(path), { updated.asSequence().map(SavedCard::encode) })
+        writeImportedLines(dest, { updated.asSequence().map(SavedCard::encode) })
         revisionState.intValue++
         return updated.size - previous.size
     }

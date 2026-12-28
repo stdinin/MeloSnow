@@ -60,6 +60,18 @@ class LibrarySnapshotTest {
         } }
     }
 
+    @Test fun invalidSnapshotNeverOpensTheDestinationStream() {
+        var opened = false
+        val invalid = snapshot.copy(playlists = snapshot.playlists + snapshot.playlists)
+        assertTrue(runCatching {
+            LibraryTransfer.writeSnapshot(invalid) {
+                opened = true
+                java.io.ByteArrayOutputStream()
+            }
+        }.isFailure)
+        assertFalse(opened)
+    }
+
     @Test fun acceptsPreviousFavoritesOnlyDocuments() {
         val raw = JSONObject(LibraryTransfer.encodeSnapshot(snapshot).decodeToString())
         raw.put("format", "melosnow-favorites")
