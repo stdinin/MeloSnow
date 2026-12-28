@@ -104,4 +104,20 @@ class LxNativeRuntimeInteropTest {
             assertEquals(false, result["called"])
         }
     }
+
+    @Test fun evictingAnInstalledSessionStartsASeparateNativeContext() {
+        val id = java.util.UUID.randomUUID().toString()
+        try {
+            val fixture = "module.exports.musicUrl = () => 'https://example.invalid/offline'"
+            val first = LxUserRuntime.session(id, fixture)
+            assertSame(first, LxUserRuntime.session(id, fixture))
+            LxUserRuntime.evict(id)
+            assertThrows(IllegalStateException::class.java) { first.supportsSource("kw") }
+            val second = LxUserRuntime.session(id, fixture)
+            assertNotSame(first, second)
+            assertEquals("https://example.invalid/offline", second.callAction("musicUrl", mapOf("source" to "kw")))
+        } finally {
+            LxUserRuntime.evict(id)
+        }
+    }
 }
