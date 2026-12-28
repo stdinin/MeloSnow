@@ -1,0 +1,11 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -610,7 +610,7 @@
+                 }
+                 call.execute().use { response ->
+                     if (call.isCanceled()) return@execute
+-                    val rawBytes = response.body.bytes()
++                    val rawBytes = response.body.readLxResponseBytes()
+                     val parsedBody: Any? = if (binary) rawBytes else parseResponseBody(rawBytes.toString(Charsets.UTF_8))
+                     Log.i(
+                         TAG,

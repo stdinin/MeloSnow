@@ -46,4 +46,28 @@ class LxNativeRuntimeInteropTest {
             assertEquals(4, (result["randomLength"] as Number).toInt())
         }
     }
+
+    @Test fun oversizedResponseReachesScriptAsAnErrorWithoutAResponseBody() {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(object : okhttp3.ResponseBody() {
+                    override fun contentLength() = LxMaxHttpResponseBytes + 1
+                    override fun contentType(): okhttp3.MediaType? = null
+                    override fun source() = okio.Buffer()
+                }).build()
+        }.build()
+        LxUserRuntime(client).use { runtime ->
+            runtime.load(LxUserScript("""
+                lx.on("request", () => new Promise(resolve => {
+                  lx.request("https://example.invalid/too-large", {}, (error, response, body) => {
+                    resolve({ error: error instanceof Error, empty: response === null && body === null })
+                  })
+                }))
+                lx.send("inited", {sources: {kw: {type: "music", actions: ["lyric"], qualitys: []}}})
+            """.trimIndent()))
+            val result = runtime.callAction("lyric", mapOf("source" to "kw")) as Map<*, *>
+            assertEquals(true, result["error"])
+            assertEquals(true, result["empty"])
+        }
+    }
 }
