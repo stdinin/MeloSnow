@@ -31,7 +31,7 @@ internal object ImportedPlaylists {
 
     @Synchronized
     fun existingIds(app: Context, owner: String, rows: List<MusicPlaylistSummary>) =
-        existingIds(owner, rows, directory(app).list().orEmpty().toSet())
+        existingIds(owner, rows, snapshotEntries(directory(app), LibraryTransfer::playlistKey).mapTo(hashSetOf()) { it.file.name })
 
     private fun directory(app: Context) = File(app.noBackupFilesDir, "imported-playlists")
     private fun file(app: Context, key: String) = AtomicFile(File(directory(app), key))
@@ -80,11 +80,10 @@ internal object ImportedPlaylists {
     }
 
     @Synchronized
-    fun list(app: Context): List<MusicPlaylistSummary> = directory(app).listFiles().orEmpty()
-        .filter { it.name.startsWith(prefix) && it.name.length == prefix.length + 64 }
-        .sortedByDescending { it.lastModified() }.mapNotNull { entry ->
+    fun list(app: Context): List<MusicPlaylistSummary> = snapshotEntries(directory(app), LibraryTransfer::playlistKey)
+        .sortedByDescending { it.lastModified }.mapNotNull { entry ->
             try {
-                AtomicFile(entry).openRead().bufferedReader().use { summary(entry.name, JSONObject(it.readLine())) }
+                AtomicFile(entry.file).openRead().bufferedReader().use { summary(entry.file.name, JSONObject(it.readLine())) }
             } catch (_: Exception) { null }
         }
 
@@ -124,12 +123,11 @@ internal object ImportedPlaylists {
     /** Share only existing imported snapshots; never pending account operations. */
     @Synchronized
     fun transferSnapshots(app: Context, rowLimit: Int, fileLimit: Int): List<TransferPlaylist> {
-        val files = directory(app).listFiles().orEmpty()
-            .filter { LibraryTransfer.playlistKey(it.name) }.sortedBy { it.name }
+        val files = snapshotEntries(directory(app), LibraryTransfer::playlistKey).sortedBy { it.file.name }
         require(files.size <= fileLimit)
         var remaining = rowLimit
         return files.map { entry ->
-            readTransferPlaylist(AtomicFile(entry), entry.name, remaining).also {
+            readTransferPlaylist(AtomicFile(entry.file), entry.file.name, remaining).also {
                 remaining -= it.tracks.size
             }
         }

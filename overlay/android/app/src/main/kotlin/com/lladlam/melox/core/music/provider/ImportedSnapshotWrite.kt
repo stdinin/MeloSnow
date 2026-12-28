@@ -39,3 +39,22 @@ internal fun writeImportedLines(file: AtomicFile, lines: () -> Sequence<String>,
 /** An inaccessible existing AtomicFile is different from a missing snapshot. */
 internal fun AtomicFile.hasSnapshotFiles(): Boolean = baseFile.exists() ||
     File(baseFile.path + ".bak").exists() || File(baseFile.path + ".new").exists()
+
+internal data class SnapshotEntry(val file: File, val lastModified: Long)
+
+/**
+ * Enumerates committed AtomicFile base files, including crash-interrupted `.bak` backups
+ * that [AtomicFile.openRead] can restore automatically, while ignoring uncommitted `.new` files.
+ */
+internal fun snapshotEntries(directory: File, validKey: (String) -> Boolean): List<SnapshotEntry> {
+    val modifiedByKey = linkedMapOf<String, Long>()
+    for (entry in directory.listFiles().orEmpty()) {
+        if (!entry.isFile) continue
+        val key = entry.name.removeSuffix(".bak")
+        if (!validKey(key)) continue
+        val stamp = entry.lastModified()
+        val previous = modifiedByKey[key]
+        if (previous == null || stamp > previous) modifiedByKey[key] = stamp
+    }
+    return modifiedByKey.entries.map { (key, stamp) -> SnapshotEntry(File(directory, key), stamp) }
+}
