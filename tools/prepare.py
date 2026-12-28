@@ -11,7 +11,16 @@ old = 'applicationId = "com.lladlam.melox.android"'
 source = gradle.read_text()
 if source.count(old) != 1:
     raise SystemExit("MeloX applicationId changed, review the upstream pin")
-gradle.write_text(source.replace(old, 'applicationId = "io.github.stdinin.melosnow"'))
+source = source.replace(old, 'applicationId = "io.github.stdinin.melosnow"')
+old_universal = "isUniversalApk = false"
+if source.count(old_universal) != 1:
+    raise SystemExit("MeloX isUniversalApk setting changed, review the upstream pin")
+source = source.replace(
+    old_universal,
+    'isUniversalApk = providers.gradleProperty("meloxUniversalApk").orNull?.toBoolean()'
+    ' ?: (providers.gradleProperty("meloxEmulator").orNull != "true")',
+)
+gradle.write_text(source)
 for patch in sorted((root / "patches").glob("*.patch")):
     subprocess.run(["git", "apply", "--no-index", str(patch)], cwd=dest, check=True)
 if (root / "overlay").exists():

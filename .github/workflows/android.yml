@@ -2,7 +2,14 @@ name: Android
 on:
   push:
     paths-ignore: ['docs/**', '**.md']
+  pull_request:
+    paths-ignore: ['docs/**', '**.md']
   workflow_dispatch:
+    inputs:
+      include_release:
+        description: 'Also build persistent-signed release APKs (requires main signing secrets)'
+        type: boolean
+        default: false
 concurrency:
   group: android-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
@@ -15,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["baseline","debug"]' || '["debug"]') }}
+        mode: ${{ fromJSON(github.event_name == 'workflow_dispatch' && (inputs.include_release && '["baseline","debug","release"]' || '["baseline","debug"]') || '["debug"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,26 +41,73 @@ jobs:
         with:
           packages: 'platform-tools'
       - run: sdkmanager "platforms;android-37.1" "build-tools;37.0.0" "ndk;29.0.14206865"
-      - run: bash tools/test-signing.sh
-      - run: bash build.sh ${{ matrix.mode }}
-      - name: Publish main debug APK with verified signer
+      - name: Signing pipeline regression test
+        run: bash tools/test-signing.sh
+      - name: Build and run JVM unit tests
+        env:
+          MELOSNOW_BUILD_REV: ${{ github.run_number }}
+          MELOSNOW_SIGNING_KEYSTORE_B64: ${{ matrix.mode == 'release' && github.ref == 'refs/heads/main' && secrets.MELOSNOW_SIGNING_KEYSTORE_B64 || '' }}
+          MELOSNOW_SIGNING_PASSWORD: ${{ matrix.mode == 'release' && github.ref == 'refs/heads/main' && secrets.MELOSNOW_SIGNING_PASSWORD || '' }}
+        run: |
+          mkdir -p .work
+          set -o pipefail
+          bash build.sh "${{ matrix.mode }}" 2>&1 | tee ".work/${{ matrix.mode }}-build.log"
+      - name: Publish main debug APK with verified persistent signer
         if: matrix.mode == 'debug' && github.ref == 'refs/heads/main'
         env:
+          MELOSNOW_BUILD_MODE: debug
+          MELOSNOW_EXPECTED_APPLICATION_ID: io.github.stdinin.melosnow.dev
           MELOSNOW_SIGNING_KEYSTORE_B64: ${{ secrets.MELOSNOW_SIGNING_KEYSTORE_B64 }}
           MELOSNOW_SIGNING_PASSWORD: ${{ secrets.MELOSNOW_SIGNING_PASSWORD }}
           MELOSNOW_SIGNER_SHA256: ${{ vars.MELOSNOW_SIGNER_SHA256 }}
         run: bash tools/publish-debug-apks.sh .work/debug/android/app/build/outputs/apk/debug "$ANDROID_HOME/build-tools/37.0.0"
+      - name: Verify and publish main release APK
+        if: matrix.mode == 'release' && github.ref == 'refs/heads/main'
+        env:
+          MELOSNOW_BUILD_MODE: release
+          MELOSNOW_RESIGN: 'false'
+          MELOSNOW_EXPECTED_APPLICATION_ID: io.github.stdinin.melosnow
+          MELOSNOW_SIGNER_SHA256: ${{ vars.MELOSNOW_SIGNER_SHA256 }}
+        run: bash tools/publish-debug-apks.sh .work/release/android/app/build/outputs/apk/release "$ANDROID_HOME/build-tools/37.0.0"
       - name: Publish baseline or branch preview APK
-        if: matrix.mode != 'debug' || github.ref != 'refs/heads/main'
+        if: matrix.mode == 'baseline' || (matrix.mode == 'debug' && github.ref != 'refs/heads/main')
+        env:
+          MELOSNOW_BUILD_MODE: ${{ matrix.mode }}
+          MELOSNOW_EXPECTED_APPLICATION_ID: ${{ matrix.mode == 'baseline' && 'com.lladlam.melox.android.dev' || 'io.github.stdinin.melosnow.dev' }}
         run: bash tools/publish-debug-apks.sh .work/${{ matrix.mode }}/android/app/build/outputs/apk/debug "$ANDROID_HOME/build-tools/37.0.0"
+      - name: Write build summary
+        if: always()
+        run: |
+          pub=".work/${{ matrix.mode }}/android/app/build/outputs/apk/published"
+          {
+            echo "## MeloSnow Android (${{ matrix.mode }}) · Run #${{ github.run_number }}"
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Ref: \`${{ github.ref_name }}\`"
+            if [[ -f "$pub/BUILD-INFO.txt" ]]; then
+              echo '### Build Info'
+              echo '```text'
+              cat "$pub/BUILD-INFO.txt"
+              echo '```'
+            fi
+            if [[ -f "$pub/SHA256SUMS" ]]; then
+              echo '### SHA256SUMS'
+              echo '```text'
+              cat "$pub/SHA256SUMS"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ${{ matrix.mode }}-results
-          retention-days: 5
+          retention-days: 14
           if-no-files-found: warn
           path: |
+            .work/${{ matrix.mode }}-build.log
             .work/${{ matrix.mode }}/android/app/build/reports/tests/
             .work/${{ matrix.mode }}/android/app/build/test-results/testDebugUnitTest/*.xml
             .work/${{ matrix.mode }}/android/app/build/outputs/apk/published/*arm64-v8a*.apk
+            .work/${{ matrix.mode }}/android/app/build/outputs/apk/published/*universal*.apk
+            .work/${{ matrix.mode }}/android/app/build/outputs/apk/published/SHA256SUMS
+            .work/${{ matrix.mode }}/android/app/build/outputs/apk/published/BUILD-INFO.txt
             .work/${{ matrix.mode }}/android/app/build/outputs/apk/published/signing-report.txt
