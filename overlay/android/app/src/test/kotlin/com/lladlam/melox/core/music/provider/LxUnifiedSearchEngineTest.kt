@@ -73,6 +73,32 @@ class LxUnifiedSearchEngineTest {
     )
 
     @Test
+    fun miguPublicSongsParticipateOnlyWhenExplicitlySelectedWithoutJsOrAccount() = runBlocking {
+        val migu = requireNotNull(SourceId.parse("migu"))
+        val wy = SourceId.fromBuiltIn(MusicSource.Netease)
+        val calls = AtomicInteger()
+        val provider = FakeCatalogProvider(MusicSource.Netease, songHandler = { _, page, size ->
+            MusicPage(listOf(track(MusicSource.Netease, "10", "Sample")), page, size, hasMore = false)
+        })
+        val engine = LxUnifiedSearchEngine(MusicProviderRegistry(listOf(provider)), miguSearch = { query, page, size ->
+            calls.incrementAndGet()
+            assertEquals("Sample", query)
+            MusicPage(listOf(MusicTrack(MusicResourceId(migu, "100.ABC"), "Sample",
+                listOf(MusicArtistRef(name = "Fixture")))), page, size, hasMore = false)
+        })
+        assertEquals(1, engine.searchSongs("Sample", setOf(wy)).items.size)
+        assertEquals(0, calls.get())
+        val both = engine.searchSongs("Sample", setOf(wy, migu))
+        assertEquals(setOf(wy, migu), both.items.map { it.sourceId }.toSet())
+        assertEquals("100.ABC", both.items.single { it.sourceId == migu }.originalId)
+        assertEquals(1, calls.get())
+        assertTrue(both.failures.isEmpty())
+        val unsupported = engine.searchAlbums("Sample", setOf(migu))
+        assertTrue(unsupported.allSourcesFailed)
+        assertEquals(1, calls.get())
+    }
+
+    @Test
     fun chineseAndEnglishKeywordsPreserveUnifiedMetadataAndOriginalIds() = runBlocking {
         val wyMeta = ProviderTrackMetadata.Netease(numericId = 186016L)
         val txMeta = ProviderTrackMetadata.QQMusic(songMid = "0039MnYb0qxYhV", mediaMid = "0039MnYb0qxYhV", numericSongId = 97773L)

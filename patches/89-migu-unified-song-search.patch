@@ -1,0 +1,24 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -773,10 +773,19 @@
+                     providerSongs = emptyList()
+                     unifiedFailures = emptyList()
+                     searchCatch("咪咕搜索失败") {
+-                        LxMiguCatalog.search(miguKeyword, providerSearchPage, 20)
++                        lxUnifiedEngine.searchSongs(
++                            query = miguKeyword,
++                            sources = setOf(LxMiguCatalog.source),
++                            page = providerSearchPage,
++                            pageSizePerProvider = 20,
++                            previous = lxUnifiedPagination,
++                        )
+                     }.onSuccess {
+-                        providerSongs = it.items
++                        providerSongs = it.items.map { row -> row.track }
++                        lxUnifiedPagination = it.pagination
++                        unifiedFailures = it.failures
+                         providerSearchHasMore = it.hasMore
++                        if (it.allSourcesFailed) error = it.failures.firstOrNull()?.message ?: "咪咕搜索失败"
+                     }.onFailure { error = it.message ?: "咪咕搜索失败" }
+                 } else if (songRoute == SubmittedSongSearchRoute.ExactWhitelist) {
+                     songs = emptyList()
