@@ -1,0 +1,38 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyLibraryHost.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyLibraryHost.kt
+@@ -904,23 +904,18 @@
+                 label = "SonifyLibraryPage",
+             ) { route -> routeContent(route) }
+         }
+-        // 详情覆盖层：窗口裁剪 + 封面锚点等比缩放都在详情页自己的 `graphicsLayer` 里，
+-        // 这一层只负责盖在基础层之上。
+-        if (!splitDetail) detailRoute?.let { route ->
+-            Box(Modifier.fillMaxSize().zIndex(1f)) { routeContent(route) }
+-        }
+-    }
+-
+-    // Reuse MeloX's own movable detail slot and pane context. The default
+-    // single-pane card animation above is left intact on phones and in portrait.
+-    MeloXAdaptiveDetail(
+-        visible = splitDetail && detailRoute != null,
+-        onDismiss = { stack.dismissTabletDetails() },
+-    ) { visible ->
+-        if (visible) detailRoute?.let { route ->
+-            key(route) {
+-                Box(Modifier.fillMaxSize().background(pageBackground)) {
+-                    routeContent(route)
++        // The same detail composition moves between its overlay and the right pane.
++        // The saved route, list position and detail state then survive a window resize.
++        MeloXAdaptiveDetail(
++            visible = detailRoute != null,
++            onDismiss = { stack.dismissTabletDetails() },
++        ) { visible ->
++            if (visible) detailRoute?.let { route ->
++                key(route) {
++                    Box(
++                        Modifier.fillMaxSize().zIndex(1f)
++                            .then(if (splitDetail) Modifier.background(pageBackground) else Modifier),
++                    ) { routeContent(route) }
+                 }
+             }
+         }
