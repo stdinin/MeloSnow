@@ -44,7 +44,7 @@ class MiguDiscoveryProviderTest {
         assertEquals("23", feed.recommendedPlaylists.single().id.value)
         assertEquals("https://example.test/c.jpg", feed.recommendedPlaylists.single().artworkUrl)
         assertEquals(mapOf("Popular" to 7L, "Folk" to 9L), provider.categories())
-        assertEquals("62", provider.playlistPage(7, 2).items.single().id.value)
+        assertEquals("62", provider.discoveryPlaylistPage(7, 2).items.single().id.value)
         val registry = MusicProviderRegistry(emptyList(), publicCatalogProviders = mapOf(provider.sourceId to provider))
         assertSame(provider, registry[provider.sourceId])
         assertTrue(registry.providers.isEmpty())

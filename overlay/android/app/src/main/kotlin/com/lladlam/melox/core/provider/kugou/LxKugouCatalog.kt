@@ -47,11 +47,13 @@ internal class LxKugouCatalog(client: OkHttpClient, private val parse: (JSONObje
         return entries
     }
 
-    suspend fun specials(id: Long? = null): List<MusicPlaylistSummary> {
-        require(id == null || id > 0)
-        val url = "$specialEndpoint?is_ajax=1&cdn=cdn&t=5&p=1".toHttpUrl().newBuilder()
-            .addQueryParameter("c", id?.toString().orEmpty()).build()
-        return kgSpecials(read(url, nested = false).getJSONArray("special_db"))
+    suspend fun specials(id: Long? = null, page: Int = 1): MusicPage<MusicPlaylistSummary> {
+        require((id == null || id > 0) && page > 0)
+        val url = "$specialEndpoint?is_ajax=1&cdn=cdn&t=5".toHttpUrl().newBuilder()
+            .addQueryParameter("c", id?.toString().orEmpty())
+            .addQueryParameter("p", page.toString()).build()
+        val rows = read(url, nested = false).getJSONArray("special_db")
+        return MusicPage(kgSpecials(rows), page, 20, hasMore = rows.length() > 0)
     }
 
     suspend fun home(lists: Int, songs: Int, ranks: Int) = kotlinx.coroutines.coroutineScope {
@@ -65,7 +67,7 @@ internal class LxKugouCatalog(client: OkHttpClient, private val parse: (JSONObje
                 Result.failure(failure)
             }
         }
-        val recommended = async { section(lists) { specials() } }
+        val recommended = async { section(lists) { specials().items } }
         val latest = async { section(songs) {
             // LX kg 华语新歌榜
             tracks("rank", MusicResourceId(MusicSource.Kugou, "31308"), 1, it).items

@@ -29,24 +29,24 @@ internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObjec
         "https://wapi.kuwo.cn/api/pc/classify/playlist/getTagList?cmd=rcm_keyword_playlist&user=0&prod=kwplayer_pc_9.0.5.0&vipver=9.0.5.0&source=kwplayer_pc_9.0.5.0&loginUid=0&loginSid=0&appUid=76039576".toHttpUrl()
     ))
 
-    suspend fun byTag(id: Long): List<MusicPlaylistSummary> {
-        require(id != 0L && id != Long.MIN_VALUE)
-        val rows = if (id > 0) {
-            read("https://wapi.kuwo.cn/api/pc/classify/playlist/getTagPlayList?loginUid=0&loginSid=0&appUid=76039576&pn=1&rn=30&id=$id".toHttpUrl())
-                .getJSONObject("data").getJSONArray("data")
-        } else {
-            val groups = org.json.JSONArray(raw("https://mobileinterfaces.kuwo.cn/er.s?type=get_pc_qz_data&f=web&prod=pc&id=${-id}".toHttpUrl()))
-            val entries = org.json.JSONArray()
-            for (i in 0 until groups.length()) {
-                val group = groups.optJSONObject(i)?.optJSONArray("list") ?: continue
-                for (j in 0 until group.length()) {
-                    val row = group.optJSONObject(j) ?: continue
-                    if (row.optString("type") in setOf("list", "songlist")) entries.put(row)
-                }
-            }
-            entries
+    suspend fun byTag(id: Long, page: Int): MusicPage<MusicPlaylistSummary> {
+        require(id != 0L && id != Long.MIN_VALUE && page > 0)
+        if (id < 0 && page > 1) return MusicPage(emptyList(), page, 30, hasMore = false)
+        if (id > 0) {
+            val data = read("https://wapi.kuwo.cn/api/pc/classify/playlist/getTagPlayList?loginUid=0&loginSid=0&appUid=76039576&pn=$page&rn=30&id=$id".toHttpUrl())
+                .getJSONObject("data")
+            return kwPlaylistPage(data.getJSONArray("data"), page, 30, data.optLong("total", -1L))
         }
-        return kwPlaylistPage(rows, 1, 30, -1L).items.distinctBy { it.id }.take(30)
+        val groups = org.json.JSONArray(raw("https://mobileinterfaces.kuwo.cn/er.s?type=get_pc_qz_data&f=web&prod=pc&id=${-id}".toHttpUrl()))
+        val entries = org.json.JSONArray()
+        for (i in 0 until groups.length()) {
+            val group = groups.optJSONObject(i)?.optJSONArray("list") ?: continue
+            for (j in 0 until group.length()) {
+                val row = group.optJSONObject(j) ?: continue
+                if (row.optString("type") in setOf("list", "songlist")) entries.put(row)
+            }
+        }
+        return kwPlaylistPage(entries, page, 30, -1L).copy(hasMore = false)
     }
 
     suspend fun search(kind: String, query: String, page: Int, size: Int): JSONObject {

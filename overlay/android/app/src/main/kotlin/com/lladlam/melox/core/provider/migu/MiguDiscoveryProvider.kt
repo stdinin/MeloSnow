@@ -11,7 +11,7 @@ import com.lladlam.melox.core.music.provider.HomeFeedCapability
 import com.lladlam.melox.core.music.provider.MusicCapability
 import com.lladlam.melox.core.music.provider.MusicProvider
 import com.lladlam.melox.core.music.provider.PlaylistCatalogCapability
-import com.lladlam.melox.core.music.provider.PlaylistCategoryReader
+import com.lladlam.melox.core.music.provider.PagedPlaylistDiscovery
 import com.lladlam.melox.core.music.provider.RankingCatalogCapability
 import com.lladlam.melox.core.network.LX_SONG_RESPONSE_LIMIT
 import com.lladlam.melox.core.network.LxMiguCatalog
@@ -33,7 +33,7 @@ import java.util.concurrent.TimeUnit
 internal class MiguDiscoveryProvider(
     private val http: OkHttpClient = OkHttpClient.Builder().cookieJar(CookieJar.NO_COOKIES)
         .followRedirects(false).followSslRedirects(false).callTimeout(10, TimeUnit.SECONDS).build(),
-) : MusicProvider, HomeFeedCapability, PlaylistCatalogCapability, PlaylistCategoryReader, RankingCatalogCapability {
+) : MusicProvider, HomeFeedCapability, PlaylistCatalogCapability, PagedPlaylistDiscovery, RankingCatalogCapability {
     override val sourceId = LxMiguCatalog.source
     override val displayName = "咪咕音乐"
     override val capabilities = setOf(MusicCapability.HomeRecommendations, MusicCapability.Playlists, MusicCapability.Rankings)
@@ -112,7 +112,7 @@ internal class MiguDiscoveryProvider(
         ).items
 
     override suspend fun playlists(page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
-        playlistPage(tag = null, page = page)
+        discoveryPlaylistPage(id = null, page = page)
 
     override suspend fun categories(): Map<String, Long> {
         val groups = read("pc/v1.0/template/musiclistplaza-taglist/release").getJSONArray("data")
@@ -129,9 +129,10 @@ internal class MiguDiscoveryProvider(
         }
     }
 
-    override suspend fun categoryPlaylists(id: Long): List<MusicPlaylistSummary> = playlistPage(id, 1).items
+    override suspend fun categoryPlaylists(id: Long): List<MusicPlaylistSummary> = discoveryPlaylistPage(id, 1).items
 
-    internal suspend fun playlistPage(tag: Long?, page: Int): MusicPage<MusicPlaylistSummary> {
+    override suspend fun discoveryPlaylistPage(id: Long?, page: Int): MusicPage<MusicPlaylistSummary> {
+        val tag = id
         require(page > 0 && (tag == null || tag > 0))
         val data = if (tag == null) {
             read("pc/bmw/page-data/playlist-square-recommend/v1.0", "templateVersion" to "2", "pageNo" to page.toString())
