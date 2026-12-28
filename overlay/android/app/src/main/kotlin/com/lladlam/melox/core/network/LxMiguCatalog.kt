@@ -32,7 +32,7 @@ internal object LxMiguCatalog {
             is Number -> value.toString()
             is String -> value.trim()
             else -> null
-        }?.takeIf { validId.matches(it) && !it.equals("null", true) }
+        }?.takeIf { validId.matches(it) && it != "0" && !it.equals("null", true) }
 
     private fun artworkUrl(raw: String): String? {
         if (raw.length > 4096 || raw.any { it.isISOControl() || it == '\\' }) return null
@@ -142,9 +142,11 @@ internal object LxMiguCatalog {
         val groups = if (data.isNull("resultList")) JSONArray() else
             data.optJSONArray("resultList") ?: throw IOException("咪咕搜索列表格式异常")
         val seen = mutableSetOf<String>()
+        var rawCount = 0
         val rows = buildList {
             for (i in 0 until groups.length()) {
                 val group = groups.optJSONArray(i) ?: JSONArray().put(groups.opt(i))
+                rawCount += group.length()
                 for (j in 0 until group.length()) {
                     val row = group.optJSONObject(j) ?: continue
                     val song = row.cleanId("songId") ?: continue
@@ -153,12 +155,14 @@ internal object LxMiguCatalog {
                     if (!seen.add(copyright)) continue
                     val singers = row.optJSONArray("singerList") ?: JSONArray()
                     val artists = (0 until singers.length()).mapNotNull { index ->
-                        singers.optJSONObject(index)?.cleanText("name")?.let { MusicArtistRef(name = it) }
+                        val singer = singers.optJSONObject(index) ?: return@mapNotNull null
+                        val name = singer.cleanText("name") ?: return@mapNotNull null
+                        MusicArtistRef(id = singer.cleanId("id")?.let { MusicResourceId(source, it) }, name = name)
                     }
                     val image = sequenceOf("img3", "img2", "img1").mapNotNull { row.cleanText(it) }
                         .mapNotNull(::artworkUrl).firstOrNull()
                     val album = row.cleanText("album")?.let {
-                        MusicAlbumRef(row.cleanId("albumId")?.takeUnless { key -> key == "0" }?.let { key -> MusicResourceId(source, key) }, it)
+                        MusicAlbumRef(row.cleanId("albumId")?.let { key -> MusicResourceId(source, key) }, it)
                     }
                     val formats = qualityFormats(row)
                     val bestQuality = formats.keys.maxByOrNull { it.ordinal }
@@ -179,8 +183,8 @@ internal object LxMiguCatalog {
                 }
             }
         }
-        val total = data.optLong("totalCount", -1L).takeIf { it >= 0L }
-        return MusicPage(rows, page, size, total, rows.isNotEmpty() &&
-            (total?.let { page.toLong() * size < it } ?: (groups.length() >= size || rows.size >= size)))
+        val total = data.optLong("totalCount", -1L).takeIf { it > 0L || (it == 0L && rawCount == 0) }
+        return MusicPage(rows, page, size, total, rawCount > 0 &&
+            (total?.let { page.toLong() * size < it } ?: (groups.length() >= size || rawCount >= size)))
     }
 }
