@@ -1,0 +1,30 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderServicesScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/ProviderServicesScreen.kt
+@@ -66,6 +66,7 @@
+ import com.lladlam.melox.core.music.provider.ProviderAccountManager
+ import com.lladlam.melox.core.music.provider.ThirdPartyMusicSourceConsentStore
+ import com.lladlam.melox.core.provider.lxuser.LxUserSourceStore
++import com.lladlam.melox.core.provider.lxuser.readLxScriptDocument
+ import com.lladlam.melox.core.provider.jellyfin.JellyfinApiClient
+ import com.lladlam.melox.core.provider.jellyfin.JellyfinSessionStore
+ import com.lladlam.melox.core.provider.local.LocalMediaScanner
+@@ -242,7 +243,7 @@
+             uris.forEachIndexed { index, uri ->
+                 runCatching {
+                     val script = withContext(Dispatchers.IO) {
+-                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
++                        context.contentResolver.openInputStream(uri)?.let { readLxScriptDocument(it) }
+                             ?: error(context.getString(R.string.provider_source_unreadable))
+                     }
+                     withContext(Dispatchers.IO) { LxUserSourceStore.import(context, script) }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserSourceStore.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserSourceStore.kt
+@@ -10,7 +10,7 @@
+     private const val PreferencesName = "melox_lx_user_sources"
+     private const val KeyList = "list"
+     private const val MaxSources = 20
+-    internal const val MaxScriptBytes = 9_000_000L
++    internal const val MaxScriptBytes = LxMaxScriptBytes
+ 
+     fun list(context: Context): List<LxUserSourceRecord> {
+         val raw = context.applicationContext

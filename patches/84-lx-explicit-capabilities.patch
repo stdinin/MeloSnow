@@ -1,0 +1,84 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -82,8 +82,7 @@
+     private val recordedEvents = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Any?>>()
+     private var initedSent = false
+     private var updateAlertSent = false
+-    private val sourceQualities = mutableMapOf<String, List<String>>()
+-    private val sourceActions = mutableMapOf<String, Set<String>>()
++    private val capabilities = LxDeclaredCapabilities()
+     private val activeCalls = ConcurrentHashMap<Int, Call>()
+     // Requests count as initialization work even before an HTTP worker starts them.
+     private val pendingHttpRequests = ConcurrentHashMap.newKeySet<Int>()
+@@ -138,7 +137,7 @@
+         // request listener. Drain that initialization before the first action.
+         drainScriptInitialization()
+         loaded = true
+-        Log.d(TAG, "load done name=${info.name.orEmpty()} handler=${requestHandler != null} inited=$initedSent qualities=${sourceQualities}")
++        Log.d(TAG, "load done name=${info.name.orEmpty()} handler=${requestHandler != null} inited=$initedSent qualities=${capabilities}")
+         return info
+     }
+ 
+@@ -171,7 +170,7 @@
+ 
+         val requestArg = createJsObject(mapOf("source" to source, "action" to action, "info" to info))
+         val handler = requestHandler
+-        if (handler != null && sourceActions.isNotEmpty() && action !in sourceActions[source].orEmpty()) {
++        if (!capabilities.supportsAction(source, action)) {
+             throw IllegalStateException("LX source $source does not declare $action")
+         }
+         Log.d(TAG, "action start source=$source quality=${args["type"]} handler=${handler != null} export=${handler == null}")
+@@ -218,7 +217,7 @@
+ 
+     /** Returns the best quality this source declared through lx.send(inited, ...). */
+     fun qualityFor(source: String, requested: String): String = runtimeThread.call {
+-        negotiateLxQuality(sourceQualities[source].orEmpty(), requested)
++        negotiateLxQuality(capabilities.qualities(source), requested)
+     }
+ 
+     /**
+@@ -228,7 +227,7 @@
+      * serve, which previously wasted a request per unsupported source.
+      */
+     fun supportsSource(source: String): Boolean = runtimeThread.call {
+-        sourceQualities.isEmpty() || sourceQualities.containsKey(source)
++        capabilities.supportsSource(source)
+     }
+ 
+     /**
+@@ -236,7 +235,7 @@
+      * its actions, callers skip lyric and artwork probes the script cannot serve.
+      */
+     fun supportsAction(source: String, action: String): Boolean = runtimeThread.call {
+-        sourceActions.isEmpty() || action in sourceActions[source].orEmpty()
++        capabilities.supportsAction(source, action)
+     }
+ 
+     fun sentEvents(): List<Pair<String, Any?>> = recordedEvents.toList()
+@@ -317,7 +316,7 @@
+                     initedSent = true
+                     recordSourceQualities(args.getOrNull(1))
+                     recordedEvents.add("inited" to null)
+-                    Log.d(TAG, "event send name=inited sources=${sourceQualities.keys}")
++                    Log.d(TAG, "event send name=inited sources=${capabilities}")
+                     resolvePromise()
+                 }
+                 "updateAlert" -> {
+@@ -716,6 +715,7 @@
+             is Map<*, *> -> sources
+             else -> return
+         }
++        capabilities.beginDeclaration()
+         sourceMap.forEach { (name, rawInfo) ->
+             val source = name?.toString()
+             // Mirror LX's host filter: only known sources declaring type
+@@ -740,8 +740,7 @@
+             }
+             val qualities = SUPPORT_LX_QUALITIES.filter { it in declaredQualities }
+             val actions = SUPPORT_LX_ACTIONS.filter { it in declaredActions }
+-            if (qualities.isNotEmpty()) sourceQualities[source] = qualities
+-            if (actions.isNotEmpty()) sourceActions[source] = actions.toSet()
++            capabilities.addMusicSource(source, qualities, actions)
+         }
+     }
+ 
