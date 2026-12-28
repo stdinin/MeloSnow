@@ -123,3 +123,16 @@ b79a8a3 修复缺少 totalCount 时一组返回整页歌曲却无法翻页的问
 4fb24de 使用模拟 JSON 复现错误类型的 songResultData 或 resultList 被视为空页的问题。修复后由搜索页现有异常处理提示错误，缺失、null 和正常空列表仍返回空页。本地解析测试先失败再通过，两项均通过，bash build.sh prepare 与 git diff --check 通过。
 
 [Android #92](https://github.com/stdinin/MeloSnow/actions/runs/52149870393) 的 360 份 XML 合计 1680 通过、5 跳过、0 失败、0 错误。[归档](https://github.com/stdinin/MeloSnow/actions/runs/52149870393/artifacts/17993135047) 摘要与 GitHub 一致，ZIP 和 arm64 debug APK 完整性通过。APK 为 69,166,091 字节，SHA-256 为 9180ec1590960490cc214536352d242e75246300d8578524afb9bf86f937a62f。待设备验证异常提示和重试，未联网访问音乐平台。
+
+## 真机/模拟器离线冒烟测试
+
+在有 Android SDK、已连接并授权设备的开发机上执行：
+
+```bash
+adb devices
+bash tools/device-smoke.sh <设备序列号>
+```
+
+构建要求与 Android CI 一致（JDK 17，SDK 37.1 / build-tools 37.0.0 / NDK 29.0.14206865）。脚本显式选择 ABI 和设备，安装前用 aapt 检查两个包名；使用独立 `io.github.stdinin.melosnow.deviceqa` 及其测试包，不卸载或覆盖正常安装。依次验证合成搜索响应、LX QuickJS JNI 回调/二进制缓冲、AtomicFile 收藏快照写入失败回滚。如果三个测试没有全部通过，返回非零退出码。输出日志位于 `.work/prepare/android/device-smoke.log`。设备测试包可能留在设备上，可手动卸载 QA 专用包。
+
+这些设备用例不请求真实歌曲、不导入真实账号，也不验证界面与线上音源。需要另行在 Xiaomi 13 和 Redmi Pad Pro 上按上面的真机待验收清单测试。当前开发环境未连接 Android 设备，不能将脚本准备完成等同于真机通过。

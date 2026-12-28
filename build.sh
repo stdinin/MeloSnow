@@ -32,5 +32,10 @@ fi
 # Isolate Kotlin compilation and the test workers from dex merging.
 bash ./gradlew :app:testDebugUnitTest "${flags[@]}"
 if [[ $mode != test ]]; then
-    bash ./gradlew :app:assembleDebug "${flags[@]}"
+    tasks=(:app:assembleDebug)
+    # Compile our Android instrumented smoke tests in CI even without a connected device.
+    if [[ $mode == debug && ${GITHUB_ACTIONS:-} == true ]]; then
+        tasks+=(:app:compileDebugAndroidTestKotlin)
+    fi
+    bash ./gradlew "${tasks[@]}" "${flags[@]}"
 fi
