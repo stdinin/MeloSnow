@@ -54,4 +54,25 @@ class LxSearchUiSupportTest {
             lxLiveSearchSources(MusicSource.QQMusic, unifiedEnabled = false, unifiedSources = setOf(wy)),
         )
     }
+    @Test
+    fun checkedMiguRoutesPlainKeywordsAndKeepsCatalogScopeSeparate() {
+        val wy = SourceId.fromBuiltIn(MusicSource.Netease)
+        val mg = SourceId.MiguPublicSearch
+        assertEquals(setOf(wy, mg), lxLiveSearchSources(MusicSource.Netease, true, setOf(wy, mg)))
+        assertEquals(setOf(mg), lxLiveSearchSources(MusicSource.Netease, true, setOf(mg)))
+        assertEquals(setOf(wy), lxLiveSearchSources(MusicSource.Netease, false, setOf(mg)))
+        assertEquals(setOf(wy), lxUnifiedCatalogSearchSources(setOf(wy, mg)))
+        assertTrue(lxMiguOnlyUnifiedSearch(null, true, setOf(mg)))
+        assertFalse(lxMiguOnlyUnifiedSearch(null, true, setOf(wy, mg)))
+        assertFalse(lxMiguOnlyUnifiedSearch(null, false, setOf(mg)))
+        assertEquals(SubmittedSongSearchRoute.ExactWhitelist,
+            submittedSongSearchRoute(MusicSource.Netease, false, true, setOf(mg), false))
+        assertEquals(SubmittedSongSearchRoute.ExactWhitelist,
+            submittedSongSearchRoute(MusicSource.Netease, false, true, setOf(wy, mg), false))
+        assertEquals(SubmittedSongSearchRoute.NeteaseRows,
+            submittedSongSearchRoute(MusicSource.Netease, false, false, setOf(mg), false))
+        assertEquals(listOf("wy", "mg"), lxSuggestionPlatformOrder("wy", true, setOf(wy, mg), true))
+        assertEquals(listOf("mg"), lxSuggestionPlatformOrder("mg", true, setOf(mg), true))
+        assertEquals(listOf("wy"), lxSuggestionPlatformOrder("wy", true, setOf(wy), true))
+    }
 }

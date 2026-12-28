@@ -8,6 +8,7 @@ import com.lladlam.melox.core.music.model.MusicPlaylistSummary
 import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.network.lxNeteaseText
+import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,6 +18,15 @@ private fun secureNeteaseUrl(raw: String?): String? {
     return if (trimmed.startsWith("http://")) "https://${trimmed.removePrefix("http://")}" else trimmed
 }
 
+// LX only requests a total on page one; subsequent pages can report zero
+// even when they contain rows. Keep the raw page width, not the filtered count.
+private fun neteaseSearchRows(result: JSONObject, key: String): JSONArray =
+    result.optJSONArray(key) ?: if (result.isNull(key)) JSONArray()
+    else throw IOException("LX wy invalid search result: $key")
+
+private fun neteaseSearchTotal(result: JSONObject, key: String, rawCount: Int): Long? =
+    result.optLong(key, -1L).takeIf { it > 0L || (it == 0L && rawCount == 0) }
+
 private fun neteaseHasMore(
     result: JSONObject,
     page: Int,
@@ -24,7 +34,8 @@ private fun neteaseHasMore(
     itemCount: Int,
     total: Long?,
 ): Boolean {
-    if (!result.isNull("hasMore")) return result.optBoolean("hasMore")
+    if (itemCount == 0) return false
+    (result.opt("hasMore") as? Boolean)?.let { return it }
     if (total != null) return page.toLong() * pageSize < total
     return itemCount >= pageSize
 }
@@ -34,7 +45,7 @@ internal fun parseNeteasePlaylistSearchPage(
     page: Int,
     pageSize: Int,
 ): MusicPage<MusicPlaylistSummary> {
-    val array = result.optJSONArray("playlists") ?: JSONArray()
+    val array = neteaseSearchRows(result, "playlists")
     val items = buildList {
         for (index in 0 until array.length()) {
             val row = array.optJSONObject(index) ?: continue
@@ -53,13 +64,13 @@ internal fun parseNeteasePlaylistSearchPage(
             )
         }
     }
-    val total = result.optLong("playlistCount", -1L).takeIf { it >= 0L }
+    val total = neteaseSearchTotal(result, "playlistCount", array.length())
     return MusicPage(
-        items = items,
+        items = items.distinctBy { it.id },
         page = page,
         pageSize = pageSize,
         total = total,
-        hasMore = neteaseHasMore(result, page, pageSize, items.size, total),
+        hasMore = neteaseHasMore(result, page, pageSize, array.length(), total),
     )
 }
 
@@ -68,7 +79,7 @@ internal fun parseNeteaseAlbumSearchPage(
     page: Int,
     pageSize: Int,
 ): MusicPage<MusicAlbumSummary> {
-    val array = result.optJSONArray("albums") ?: JSONArray()
+    val array = neteaseSearchRows(result, "albums")
     val items = buildList {
         for (index in 0 until array.length()) {
             val row = array.optJSONObject(index) ?: continue
@@ -106,13 +117,13 @@ internal fun parseNeteaseAlbumSearchPage(
             )
         }
     }
-    val total = result.optLong("albumCount", -1L).takeIf { it >= 0L }
+    val total = neteaseSearchTotal(result, "albumCount", array.length())
     return MusicPage(
-        items = items,
+        items = items.distinctBy { it.id },
         page = page,
         pageSize = pageSize,
         total = total,
-        hasMore = neteaseHasMore(result, page, pageSize, items.size, total),
+        hasMore = neteaseHasMore(result, page, pageSize, array.length(), total),
     )
 }
 
@@ -121,7 +132,7 @@ internal fun parseNeteaseArtistSearchPage(
     page: Int,
     pageSize: Int,
 ): MusicPage<MusicArtistSummary> {
-    val array = result.optJSONArray("artists") ?: JSONArray()
+    val array = neteaseSearchRows(result, "artists")
     val items = buildList {
         for (index in 0 until array.length()) {
             val row = array.optJSONObject(index) ?: continue
@@ -145,12 +156,12 @@ internal fun parseNeteaseArtistSearchPage(
             )
         }
     }
-    val total = result.optLong("artistCount", -1L).takeIf { it >= 0L }
+    val total = neteaseSearchTotal(result, "artistCount", array.length())
     return MusicPage(
-        items = items,
+        items = items.distinctBy { it.id },
         page = page,
         pageSize = pageSize,
         total = total,
-        hasMore = neteaseHasMore(result, page, pageSize, items.size, total),
+        hasMore = neteaseHasMore(result, page, pageSize, array.length(), total),
     )
 }

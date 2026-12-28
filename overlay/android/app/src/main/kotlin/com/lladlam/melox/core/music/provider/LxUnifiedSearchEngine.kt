@@ -7,10 +7,14 @@ import com.lladlam.melox.core.music.model.MusicPlaylistSummary
 import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.model.SourceId
+import com.lladlam.melox.core.network.LxMiguCatalog
 import com.lladlam.melox.core.network.LxTipSearch
 import com.lladlam.melox.core.network.MeloXHttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -34,8 +38,21 @@ class LxUnifiedSearchEngine(
     private val perSourceTimeoutMs: Long = DEFAULT_PER_SOURCE_TIMEOUT_MS,
     private val suggestionTimeoutMs: Long = DEFAULT_SUGGESTION_TIMEOUT_MS,
     private val suggestionFetcher: suspend (platform: String, query: String) -> List<String> = defaultSuggestionFetcher(),
+    private val miguSearch: suspend (String, Int, Int) -> MusicPage<MusicTrack> = LxMiguCatalog::search,
 ) {
     private val paginationIdentity = Any()
+    // Migu is a public catalog identity, not a native account or an LX JS
+    // plugin. Only expose song search, and only when the caller selects it.
+    private val miguProvider = object : MusicProvider, SearchCapability {
+        override val sourceId = LxMiguCatalog.source
+        override val displayName = "咪咕音乐"
+        override val capabilities = setOf(MusicCapability.Search)
+        override suspend fun searchSongs(query: String, page: Int, pageSize: Int) =
+            miguSearch(query, page, pageSize)
+    }
+
+    private fun searchProvider(source: SourceId): MusicProvider? =
+        if (source == LxMiguCatalog.source) miguProvider else registry[source]
 
     init {
         require(perSourceTimeoutMs > 0L) { "perSourceTimeoutMs must be positive" }
@@ -250,6 +267,7 @@ class LxUnifiedSearchEngine(
                     suggestionFetcher(platform, normalized)
                 }
             } catch (_: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
                 emptyList()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -265,6 +283,7 @@ class LxUnifiedSearchEngine(
                 fallbackSearch(normalized)
             }.map(String::trim).filter(String::isNotBlank).distinct().take(maxItems)
         } catch (_: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
             emptyList()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -314,7 +333,7 @@ class LxUnifiedSearchEngine(
         val lifetimes = registry.providerLifetimes()
         val requests = orderedSources.map { source ->
             async {
-                val provider = registry[source]
+                val provider = searchProvider(source)
                 val capability = provider?.let(capabilityCheck)
                 if (provider == null || capability == null) {
                     source to Result.failure<MusicPage<Item>>(
@@ -325,13 +344,14 @@ class LxUnifiedSearchEngine(
                         val result = withTimeout(perSourceTimeoutMs) {
                             execute(capability, normalized, page, pageSize)
                         }
-                        check(registry.generation == generation && registry[source] === provider) { "音源状态已变化" }
+                        check(registry.generation == generation && searchProvider(source) === provider) { "音源状态已变化" }
                         require(result.page == page) { "音源返回的搜索页码不一致，请重试" }
                         require(result.items.all { itemIdOf(it).sourceId == source }) {
                             "search source identity mismatch"
                         }
                         Result.success(result)
                     } catch (_: TimeoutCancellationException) {
+                        currentCoroutineContext().ensureActive()
                         Result.failure(LxSearchTimeoutException("${source.displayName} 搜索超时"))
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -422,6 +442,7 @@ class LxUnifiedSearchSession<T>(
 ) {
     private val activeToken = AtomicLong(0L)
     private val activeJob = AtomicReference<Job?>(null)
+    private val requestLock = Any()
 
     val currentToken: Long
         get() = activeToken.get()
@@ -435,26 +456,38 @@ class LxUnifiedSearchSession<T>(
         onResult: (T) -> Unit,
         onError: (Throwable) -> Unit = {},
     ): Long {
-        val token = activeToken.incrementAndGet()
-        activeJob.getAndSet(null)?.cancel()
-        val job = scope.launch {
-            try {
-                val result = block()
-                if (activeToken.get() == token) onResult(result)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                if (activeToken.get() == token) onError(error)
+        // Publish the new job before starting it: immediate dispatchers can
+        // invoke onResult synchronously and submit another request reentrantly.
+        val (token, job, previous) = synchronized(requestLock) {
+            val token = activeToken.incrementAndGet()
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val result = block()
+                    synchronized(requestLock) {
+                        if (activeToken.get() == token) onResult(result)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    synchronized(requestLock) {
+                        if (activeToken.get() == token) onError(error)
+                    }
+                }
             }
+            Triple(token, job, activeJob.getAndSet(job))
         }
-        activeJob.set(job)
+        previous?.cancel()
+        job.start()
         return token
     }
 
     /** Cancels any active request and invalidates pending completions. */
     fun cancel() {
-        activeToken.incrementAndGet()
-        activeJob.getAndSet(null)?.cancel()
+        val previous = synchronized(requestLock) {
+            activeToken.incrementAndGet()
+            activeJob.getAndSet(null)
+        }
+        previous?.cancel()
     }
 }
 
