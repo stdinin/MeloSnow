@@ -1,0 +1,48 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -844,6 +844,7 @@
+     // 走「右侧滑入覆盖层」的详情：封面能从搜索结果卡片一镜到底接进详情 hero 的那几类。
+     // 网易云专辑/歌手/播客打开的是另一个 Activity（共享元素不能跨 Activity 配对），
+     // provider 歌手详情没有 hero 封面 —— 都不在此列，改走下面的整页子页面层。
++    val splitDetail = LocalMeloXListDetail.current
+     val overlayDestination = selectedDetail?.takeIf { it.hasHeroOverlay() }
+     // 整页子页面是否展开（实时可见性；内容在 subPageContent 那一侧保留）。
+     val subPageOpen = podcastDiscovery ||
+@@ -990,9 +991,10 @@
+         //   （「子页滑出 (1→0)」与「主页回位 (…→0)」同曲线）；任何一侧换了参数，两页之间那条缝会忽宽忽窄。
+         // ⚠ 统一走 `MeloXPageSpec`（同一条弹簧的 Float 通道）：被打断时弹簧继承当前速度
+         //   ⇒ 主页平滑反转，无瞬移。旧版「snap 到起点再重放」会把主页从半路瞬移，正是顿挫来源，已废。
+-        val homeRecede = remember { Animatable(if (subPageOpen) 1f else 0f) }
+-        LaunchedEffect(subPageOpen) {
+-            val target = if (subPageOpen) 1f else 0f
++        val coversSearch = subPageOpen && !splitDetail
++        val homeRecede = remember { Animatable(if (coversSearch) 1f else 0f) }
++        LaunchedEffect(coversSearch) {
++            val target = if (coversSearch) 1f else 0f
+             if (homeRecede.value == target) return@LaunchedEffect // 首帧 / 已到位：不重播
+             homeRecede.animateTo(target, MeloXPageSpec)
+         }
+@@ -1005,9 +1007,9 @@
+             visible = true,
+             modifier = Modifier
+                 .fillMaxSize()
+-                .meloXPageRecede { homeRecede.value }
++                .meloXPageRecede { if (splitDetail) 0f else homeRecede.value }
+                 // 被覆盖时屏蔽主页的无障碍节点（与设置列表同款），否则读屏会同时读出两层。
+-                .then(if (subPageOpen && !LocalMeloXListDetail.current) Modifier.clearAndSetSemantics { } else Modifier),
++                .then(if (coversSearch) Modifier.clearAndSetSemantics { } else Modifier),
+         ) {
+                 // 🔴 2026-11-15 晚（用户：「取消搜索页的大标题缩小，然后也套上渐进模糊」）：
+                 //   标题已固定（不折叠），这里补**渐进模糊玻璃**：录制层包主页内容、
+@@ -1729,9 +1731,9 @@
+                     library = library,
+                     providerRegistry = providerRegistry,
+                     onBack = { selectedDetail = null },
+-                    sharedTransitionScope = searchSharedScope,
++                    sharedTransitionScope = searchSharedScope.takeUnless { splitDetail },
+                     animatedVisibilityScope = detailVisibilityScope,
+-                    artworkSharedKey = searchArtworkSharedKey(destination),
++                    artworkSharedKey = searchArtworkSharedKey(destination).takeUnless { splitDetail },
+                 )
+             }
+         }
