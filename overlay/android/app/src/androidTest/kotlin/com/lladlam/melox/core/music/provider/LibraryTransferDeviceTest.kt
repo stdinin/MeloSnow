@@ -26,7 +26,18 @@ class LibraryTransferDeviceTest {
         val album = SavedCard(id("album"), "Local album", null, null)
         val collection = TransferCollection(albumKey, listOf(album))
         try {
+            // Simulate an interrupted first write, before the .new file became committed.
+            val interruptedPlaylist = File(app.noBackupFilesDir, "imported-playlists/$listKey.new")
+            val interruptedCollection = File(app.noBackupFilesDir, "imported-collections/$albumKey.new")
+            for (partial in listOf(interruptedPlaylist, interruptedCollection)) {
+                partial.parentFile!!.mkdirs()
+                partial.writeText("incomplete")
+            }
             assertTrue(ImportedPlaylists.restoreTransfer(app, playlist))
+            assertFalse(interruptedPlaylist.exists())
+            assertThrows(IllegalStateException::class.java) {
+                ImportedPlaylists.save(app, token, row, List(LibraryTransfer.maxRows + 1) { song }) {}
+            }
             assertFalse(ImportedPlaylists.restoreTransfer(app, playlist))
             val second = song.copy(id = id("second"))
             assertTrue(ImportedPlaylists.restoreTransfer(app, playlist.copy(row = row.copy(title = "Remote"),
@@ -36,6 +47,11 @@ class LibraryTransferDeviceTest {
             assertEquals(listOf(song, second, song), ImportedPlaylists.tracks(app, saved))
             assertTrue(ImportedPlaylists.restoreTransfer(app, playlist.copy(key = otherKey)))
             assertEquals(1, ImportedCollections.restoreTransfer(app, collection))
+            assertFalse(interruptedCollection.exists())
+            assertThrows(IllegalStateException::class.java) {
+                ImportedCollections.save(app, row.id.sourceId, token, "albums",
+                    List(LibraryTransfer.maxRows + 1) { album }) {}
+            }
             assertEquals(0, ImportedCollections.restoreTransfer(app, collection.copy(rows = listOf(album.copy(name = "Other")))))
             assertEquals(1, ImportedCollections.restoreTransfer(app, collection.copy(key = otherAlbumKey)))
             assertTrue(listOf(listKey, otherKey).all { key -> ImportedPlaylists.list(app).any { it.id.value == key } })
