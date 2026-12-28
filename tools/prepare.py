@@ -1,8 +1,14 @@
 """Apply only reviewed source changes to the pinned, generated Android tree."""
 from pathlib import Path
+import os
+import re
 import shutil
 import subprocess
 import sys
+
+def _patch_sort_key(path: Path) -> tuple[int, str]:
+    match = re.match(r"^(\d+)-", path.name)
+    return (int(match.group(1)) if match else sys.maxsize, path.name)
 
 root = Path(__file__).resolve().parents[1]
 dest = Path(sys.argv[1]).resolve()
@@ -21,7 +27,8 @@ source = source.replace(
     ' ?: (providers.gradleProperty("meloxEmulator").orNull != "true")',
 )
 gradle.write_text(source)
-for patch in sorted((root / "patches").glob("*.patch")):
-    subprocess.run(["git", "apply", "--no-index", str(patch)], cwd=dest, check=True)
+apply_env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(root)}
+for patch in sorted((root / "patches").glob("*.patch"), key=_patch_sort_key):
+    subprocess.run(["git", "apply", "--no-index", str(patch)], cwd=dest, env=apply_env, check=True)
 if (root / "overlay").exists():
     shutil.copytree(root / "overlay", dest, dirs_exist_ok=True)
