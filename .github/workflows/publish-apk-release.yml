@@ -1,0 +1,78 @@
+name: Publish APK Release
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Completed main Android CI run ID to publish'
+        required: true
+        type: string
+      tag:
+        description: 'Release tag name (e.g. build-163)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark as prerelease'
+        type: boolean
+        default: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download verified debug-results artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist/raw dist/out
+          gh run download "${{ inputs.run_id }}" -R "${{ github.repository }}" -n debug-results -D dist/raw
+          pub=$(dirname "$(find dist/raw -name BUILD-INFO.txt | head -n 1)")
+          cp "$pub/app-arm64-v8a-debug.apk" \
+             "$pub/app-universal-debug.apk" \
+             "$pub/SHA256SUMS" \
+             "$pub/BUILD-INFO.txt" \
+             "$pub/signing-report.txt" dist/out/
+          (cd dist/out && sha256sum -c SHA256SUMS)
+      - name: Create or update GitHub Release with direct APK assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          commit=$(grep '^git_commit=' dist/out/BUILD-INFO.txt | cut -d= -f2)
+          signer=$(grep '^signer_sha256=' dist/out/BUILD-INFO.txt | cut -d= -f2)
+          run_num=$(grep '^ci_run_number=' dist/out/BUILD-INFO.txt | cut -d= -f2)
+          notes_file=$(mktemp)
+          {
+            echo "基于 \`main\` 提交 \`${commit:0:7}\`（CI Run #${run_num} / \`${{ inputs.run_id }}\`），固定持久化签名 APK 直接下载。"
+            echo ""
+            echo "- 固定签名证书 SHA-256：\`${signer}\`"
+            echo "- 推荐 64 位手机/平板下载：\`app-arm64-v8a-debug.apk\`"
+            echo ""
+            echo '```text'
+            cat dist/out/SHA256SUMS
+            echo '```'
+          } > "$notes_file"
+          if gh release view "${{ inputs.tag }}" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "${{ inputs.tag }}" -R "${{ github.repository }}" --clobber \
+              dist/out/app-arm64-v8a-debug.apk \
+              dist/out/app-universal-debug.apk \
+              dist/out/SHA256SUMS \
+              dist/out/BUILD-INFO.txt \
+              dist/out/signing-report.txt
+          else
+            flags=()
+            if [[ "${{ inputs.prerelease }}" == "true" ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "${{ inputs.tag }}" -R "${{ github.repository }}" \
+              --target "$commit" \
+              --title "MeloSnow Build #${run_num} (固定签名)" \
+              --notes-file "$notes_file" \
+              "${flags[@]}" \
+              dist/out/app-arm64-v8a-debug.apk \
+              dist/out/app-universal-debug.apk \
+              dist/out/SHA256SUMS \
+              dist/out/BUILD-INFO.txt \
+              dist/out/signing-report.txt
+          fi
