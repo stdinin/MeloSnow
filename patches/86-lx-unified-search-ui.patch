@@ -1,0 +1,504 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -408,15 +408,16 @@
+     val unifiedService = remember(providerRegistry) { UnifiedMusicService(providerRegistry) }
+     val unifiedEnabled = MusicProviderSelectionStore.unifiedEnabled(appContext)
+     val unifiedSources = MusicProviderSelectionStore.unifiedSourceIds(appContext)
+-
+-    val availableKinds = remember(source, providerCatalog, selectedPlugin) {
++    val unifiedCatalog = usesUnifiedCatalogSearch(selectedPlugin, unifiedEnabled, unifiedSources, source)
++
++    val availableKinds = remember(source, providerCatalog, selectedPlugin, unifiedCatalog) {
+         if (selectedPlugin != null) listOf(MeloXSearchKind.Songs)
+         else if (source == MusicSource.Netease) {
+             MeloXSearchKind.entries.filter { it != MeloXSearchKind.Podcasts || MeloXSettingsRuntime.podcastsEnabled }
+         } else {
+             buildList {
+                 add(MeloXSearchKind.Songs)
+-                if (providerCatalog != null) {
++                if (providerCatalog != null || unifiedCatalog) {
+                     add(MeloXSearchKind.Playlists)
+                     add(MeloXSearchKind.Albums)
+                     add(MeloXSearchKind.Artists)
+@@ -502,9 +503,19 @@
+     // 候选：优先走洛雪专用 tipSearch 接口，无结果或失败时回退到 searchSongs 前几条标题。
+     val suggestionProvider = if (selectedPlugin == null) currentProvider else pluginProvider
+     val tipSearch = remember { com.lladlam.melox.core.network.LxTipSearch(com.lladlam.melox.core.network.MeloXHttpClient.shared) }
++    val lxUnifiedEngine = remember(providerRegistry, tipSearch) {
++        com.lladlam.melox.core.music.provider.LxUnifiedSearchEngine(
++            registry = providerRegistry,
++            suggestionFetcher = tipSearch::suggest,
++        )
++    }
+     var searchSuggestions by remember(source, selectedPlugin, suggestionProvider, pluginGeneration, query, kind, unifiedEnabled, unifiedSources) {
+         mutableStateOf<List<String>>(emptyList())
+     }
++    var livePreviewSongs by remember(source, selectedPlugin, pluginGeneration, unifiedEnabled, unifiedSources) {
++        mutableStateOf<List<MusicTrack>>(emptyList())
++    }
++    var livePreviewLoading by remember(source, selectedPlugin) { mutableStateOf(false) }
+     LaunchedEffect(query, searchActive, source, kind, unifiedEnabled, unifiedSources, suggestionProvider, pluginGeneration) {
+         val rawKeyword = query.trim()
+         val keyword = lxSearchQuery(rawKeyword, kind, customPlugin = selectedPlugin != null)
+@@ -528,13 +539,22 @@
+         delay(200)
+         searchCatch("搜索失败") {
+             val lxItems = tipTarget?.let { t ->
+-                runCatching { tipSearch.suggest(t.platform, t.query) }
+-                    .onFailure { if (it is CancellationException) throw it }
+-                    .getOrDefault(emptyList())
+-                    .map { item -> if (t.prefix.isEmpty()) item else "${t.prefix}$item" }
+-                    .distinct()
++                val platforms = lxSuggestionPlatformOrder(
++                    primary = t.platform,
++                    unifiedEnabled = unifiedEnabled,
++                    unifiedSources = unifiedSources,
++                    allowFallback = t.allowFallback,
++                )
++                lxUnifiedEngine.suggest(
++                    query = t.query,
++                    platforms = platforms,
++                    maxItems = 8,
++                    fallbackSearch = if (t.allowFallback && capability != null) {
++                        { q -> capability.searchSongs(q, pageSize = 8).items.map { it.title } }
++                    } else null,
++                ).map { item -> if (t.prefix.isEmpty()) item else "${t.prefix}$item" }.distinct()
+             }.orEmpty()
+-            if (lxItems.isNotEmpty() || tipTarget?.allowFallback == false || capability == null) lxItems
++            if (lxItems.isNotEmpty() || tipTarget != null || capability == null) lxItems
+             else capability.searchSongs(keyword, pageSize = 8).items.map { it.title }.distinct().take(8)
+         }
+             .onSuccess {
+@@ -542,6 +562,36 @@
+                         providerRegistry.generation == pluginGeneration && providerRegistry[target.sourceId] === target)) searchSuggestions = it
+             }
+             .onFailure { searchSuggestions = emptyList() }
++    }
++    // 输入即搜索（LX 风格实时防抖预览，输入新字符自动取消上一轮请求，不干扰提交态结果与历史）。
++    LaunchedEffect(query, searchActive, source, selectedPlugin, unifiedEnabled, unifiedSources, pluginGeneration) {
++        val rawKeyword = query.trim()
++        val keyword = lxSearchQuery(rawKeyword, MeloXSearchKind.Songs, customPlugin = selectedPlugin != null)
++        if (!searchActive || selectedPlugin != null || keyword.isBlank() ||
++            LxMiguCatalog.keyword(rawKeyword) != null || parseSongLink(rawKeyword) != null
++        ) {
++            livePreviewSongs = emptyList()
++            livePreviewLoading = false
++            return@LaunchedEffect
++        }
++        livePreviewLoading = true
++        delay(LX_LIVE_SEARCH_DEBOUNCE_MS)
++        val liveSources = lxLiveSearchSources(source, unifiedEnabled, unifiedSources)
++        searchCatch("实时搜索失败") {
++            withContext(Dispatchers.IO) {
++                lxUnifiedEngine.searchSongs(
++                    query = keyword,
++                    sources = liveSources,
++                    page = 1,
++                    pageSizePerProvider = 10,
++                ).items.map { it.track }.take(12)
++            }
++        }.onSuccess { tracks ->
++            if (query.trim() == rawKeyword && searchActive) livePreviewSongs = tracks
++        }.onFailure {
++            if (query.trim() == rawKeyword && searchActive) livePreviewSongs = emptyList()
++        }
++        livePreviewLoading = false
+     }
+     val linkedSongId = remember(query, selectedPlugin, source) {
+         if (selectedPlugin == null && source == MusicSource.Netease) parseSongLink(query.trim()) else null
+@@ -562,6 +612,9 @@
+     var providerSearchHasMore by rememberRetainedPageState(source, kind, query, unifiedEnabled, songRoute, songScope, pluginGeneration, selectedPlugin) { mutableStateOf(false) }
+     var unifiedPagination by rememberRetainedPageState(source, kind, query, songRoute, songScope, scopeGeneration, searchTrigger, selectedPlugin) {
+         mutableStateOf<UnifiedMusicService.Pagination?>(null)
++    }
++    var lxUnifiedPagination by rememberRetainedPageState(source, kind, query, songRoute, songScope, scopeGeneration, searchTrigger, selectedPlugin) {
++        mutableStateOf<com.lladlam.melox.core.music.provider.LxUnifiedPagination?>(null)
+     }
+     var media by rememberRetainedPageState(source) { mutableStateOf<List<MeloXSearchMediaItem>>(emptyList()) }
+     var recommendations by rememberRetainedPageState(source) { mutableStateOf<List<NeteasePlaylistSummary>>(emptyList()) }
+@@ -680,7 +733,7 @@
+             providerSongs = emptyList()
+             unifiedFailures = emptyList()
+         }
+-        if (!skipSearchDebounce) delay(1500)
++        if (!skipSearchDebounce) delay(LX_SUBMIT_SEARCH_DEBOUNCE_MS)
+         skipSearchDebounce = false
+ 
+         val linkedId = linkedSongId.takeIf { miguKeyword == null }
+@@ -729,20 +782,22 @@
+                     songs = emptyList()
+                     searchCatch("搜索失败") {
+                         withContext(Dispatchers.IO) {
+-                            val result = unifiedService.searchSourceIds(
++                            lxUnifiedEngine.searchSongs(
+                                 query = keyword,
+                                 sources = unifiedSources,
+                                 page = providerSearchPage,
+                                 pageSizePerProvider = 25,
+-                                previous = unifiedPagination,
++                                previous = lxUnifiedPagination,
+                             )
+-                            result to com.lladlam.melox.core.music.provider.lxSearchOrder(keyword, result.tracks)
+                         }
+-                    }.onSuccess { (result, ranked) ->
+-                        providerSongs = ranked
+-                        unifiedPagination = result.pagination
++                    }.onSuccess { result ->
++                        providerSongs = result.items.map { it.track }
++                        lxUnifiedPagination = result.pagination
+                         unifiedFailures = result.failures
+-                        providerSearchHasMore = result.pages.values.any { it.hasMore }
++                        providerSearchHasMore = result.hasMore
++                        if (result.allSourcesFailed) {
++                            error = result.failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" }
++                        }
+                     }.onFailure { failure ->
+                         providerSongs = emptyList()
+                         unifiedFailures = emptyList()
+@@ -778,7 +833,27 @@
+ 
+             MeloXSearchKind.Playlists -> {
+                 songs = emptyList(); providerSongs = emptyList(); media = emptyList(); unifiedFailures = emptyList()
+-                if (source == MusicSource.Netease) {
++                if (unifiedCatalog) {
++                    searchCatch("搜索失败") {
++                        withContext(Dispatchers.IO) {
++                            lxUnifiedEngine.searchPlaylists(
++                                query = keyword,
++                                sources = unifiedSources,
++                                page = providerSearchPage,
++                                pageSizePerProvider = 20,
++                                previous = lxUnifiedPagination,
++                            )
++                        }
++                    }.onSuccess { result ->
++                        providerPlaylists = result.items.map { it.raw }
++                        lxUnifiedPagination = result.pagination
++                        unifiedFailures = result.failures
++                        providerSearchHasMore = result.hasMore
++                        if (result.allSourcesFailed) {
++                            error = result.failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" }
++                        }
++                    }.onFailure { error = it.message ?: "搜索失败" }
++                } else if (source == MusicSource.Netease) {
+                     searchCatch("搜索失败") { universal.searchMedia(keyword, kind) }
+                         .onSuccess { media = it }
+                         .onFailure { error = it.message ?: "搜索失败" }
+@@ -786,15 +861,35 @@
+                     val capability = providerCatalog
+                     if (capability == null || currentProvider !is PlaylistCapability) error = "${source.displayName} 当前没有可用的歌单详情能力"
+                     else searchCatch("搜索失败") {
+-                        withContext(Dispatchers.IO) { capability.searchPlaylists(keyword, page = 1, pageSize = 40).items }
+-                    }.onSuccess { providerPlaylists = it }
++                        withContext(Dispatchers.IO) { capability.searchPlaylists(keyword, page = providerSearchPage, pageSize = 40) }
++                    }.onSuccess { providerPlaylists = it.items; providerSearchHasMore = it.hasMore }
+                         .onFailure { error = it.message ?: "搜索失败" }
+                 }
+             }
+ 
+             MeloXSearchKind.Albums -> {
+                 songs = emptyList(); providerSongs = emptyList(); media = emptyList(); unifiedFailures = emptyList()
+-                if (source == MusicSource.Netease) {
++                if (unifiedCatalog) {
++                    searchCatch("搜索失败") {
++                        withContext(Dispatchers.IO) {
++                            lxUnifiedEngine.searchAlbums(
++                                query = keyword,
++                                sources = unifiedSources,
++                                page = providerSearchPage,
++                                pageSizePerProvider = 20,
++                                previous = lxUnifiedPagination,
++                            )
++                        }
++                    }.onSuccess { result ->
++                        providerAlbums = result.items.map { it.raw }
++                        lxUnifiedPagination = result.pagination
++                        unifiedFailures = result.failures
++                        providerSearchHasMore = result.hasMore
++                        if (result.allSourcesFailed) {
++                            error = result.failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" }
++                        }
++                    }.onFailure { error = it.message ?: "搜索失败" }
++                } else if (source == MusicSource.Netease) {
+                     searchCatch("搜索失败") { universal.searchMedia(keyword, kind) }
+                         .onSuccess { media = it }
+                         .onFailure { error = it.message ?: "搜索失败" }
+@@ -802,15 +897,35 @@
+                     val capability = providerCatalog
+                     if (capability == null || currentProvider !is AlbumCapability) error = "${source.displayName} 当前没有可用的专辑详情能力"
+                     else searchCatch("搜索失败") {
+-                        withContext(Dispatchers.IO) { capability.searchAlbums(keyword, page = 1, pageSize = 40).items }
+-                    }.onSuccess { providerAlbums = it }
++                        withContext(Dispatchers.IO) { capability.searchAlbums(keyword, page = providerSearchPage, pageSize = 40) }
++                    }.onSuccess { providerAlbums = it.items; providerSearchHasMore = it.hasMore }
+                         .onFailure { error = it.message ?: "搜索失败" }
+                 }
+             }
+ 
+             MeloXSearchKind.Artists -> {
+                 songs = emptyList(); providerSongs = emptyList(); media = emptyList(); unifiedFailures = emptyList()
+-                if (source == MusicSource.Netease) {
++                if (unifiedCatalog) {
++                    searchCatch("搜索失败") {
++                        withContext(Dispatchers.IO) {
++                            lxUnifiedEngine.searchArtists(
++                                query = keyword,
++                                sources = unifiedSources,
++                                page = providerSearchPage,
++                                pageSizePerProvider = 20,
++                                previous = lxUnifiedPagination,
++                            )
++                        }
++                    }.onSuccess { result ->
++                        providerArtists = result.items.map { it.raw }
++                        lxUnifiedPagination = result.pagination
++                        unifiedFailures = result.failures
++                        providerSearchHasMore = result.hasMore
++                        if (result.allSourcesFailed) {
++                            error = result.failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" }
++                        }
++                    }.onFailure { error = it.message ?: "搜索失败" }
++                } else if (source == MusicSource.Netease) {
+                     searchCatch("搜索失败") { universal.searchMedia(keyword, kind) }
+                         .onSuccess { media = it }
+                         .onFailure { error = it.message ?: "搜索失败" }
+@@ -818,8 +933,8 @@
+                     val capability = providerCatalog
+                     if (capability == null || currentProvider !is ArtistCapability) error = "${source.displayName} 当前没有可用的歌手详情能力"
+                     else searchCatch("搜索失败") {
+-                        withContext(Dispatchers.IO) { capability.searchArtists(keyword, page = 1, pageSize = 40).items }
+-                    }.onSuccess { providerArtists = it }
++                        withContext(Dispatchers.IO) { capability.searchArtists(keyword, page = providerSearchPage, pageSize = 40) }
++                    }.onSuccess { providerArtists = it.items; providerSearchHasMore = it.hasMore }
+                         .onFailure { error = it.message ?: "搜索失败" }
+                 }
+             }
+@@ -1268,6 +1383,9 @@
+                             error = null
+                             songs = emptyList()
+                             providerSongs = emptyList()
++                            providerPlaylists = emptyList()
++                            providerAlbums = emptyList()
++                            providerArtists = emptyList()
+                             unifiedFailures = emptyList()
+                             providerSearchHasMore = false
+                             providerSearchPage--
+@@ -1284,6 +1402,9 @@
+                             error = null
+                             songs = emptyList()
+                             providerSongs = emptyList()
++                            providerPlaylists = emptyList()
++                            providerAlbums = emptyList()
++                            providerArtists = emptyList()
+                             unifiedFailures = emptyList()
+                             providerSearchHasMore = false
+                             providerSearchPage++
+@@ -1323,6 +1444,19 @@
+                     suggestions = searchSuggestions,
+                     miguSuggestion = if (selectedPlugin == null && kind == MeloXSearchKind.Songs)
+                         LxMiguCatalog.suggestion(query) else null,
++                    liveSongs = livePreviewSongs,
++                    liveLoading = livePreviewLoading,
++                    showLiveSource = unifiedEnabled,
++                    onLiveSongPlay = { index ->
++                        val keyword = query.trim()
++                        if (keyword.isNotBlank()) recordHistory(keyword)
++                        ProviderPlaybackCommands.playQueueAt(
++                            context = context,
++                            tracks = livePreviewSongs,
++                            selectedIndex = index,
++                            onFailure = { failure -> error = failure.message ?: "播放失败" },
++                        )
++                    },
+                     onHistoryClick = { word ->
+                         query = word
+                         queryField = TextFieldValue(word)
+@@ -1398,7 +1532,7 @@
+                 error != null -> LazyColumn(state = resultListState, modifier = Modifier.fillMaxSize()) {
+                     item(key = "search_header") { searchHeader() }
+                     item { Box(Modifier.fillMaxWidth().padding(top = 120.dp), contentAlignment = Alignment.Center) { Text(error.orEmpty(), color = MaterialTheme.colorScheme.error) } }
+-                    if (kind == MeloXSearchKind.Songs && providerSearchPage > 1) item { songPager() }
++                    if (providerSearchPage > 1) item { songPager() }
+                 }
+                 kind == MeloXSearchKind.Songs && songRoute.showsProviderRows -> Box(
+                     Modifier.fillMaxSize().padding(top = fixedTopHeight),
+@@ -1447,25 +1581,34 @@
+                         )
+                     },
+                 )
+-                source != MusicSource.Netease && kind == MeloXSearchKind.Playlists -> ProviderSearchMediaResults(
++                (unifiedCatalog || source != MusicSource.Netease) && kind == MeloXSearchKind.Playlists -> ProviderSearchMediaResults(
+                     state = resultListState,
+                     header = searchHeader,
++                    footer = songPager,
++                    failures = unifiedFailures,
++                    showSource = unifiedCatalog,
+                     values = providerPlaylists.map { ProviderSearchDestination.Playlist(it) },
+                     onOpen = { openDetail(SearchDetailDestination.Provider(it)) },
+                     sharedTransitionScope = searchSharedScope,
+                     selectedKey = homeSelectedKey,
+                 )
+-                source != MusicSource.Netease && kind == MeloXSearchKind.Albums -> ProviderSearchMediaResults(
++                (unifiedCatalog || source != MusicSource.Netease) && kind == MeloXSearchKind.Albums -> ProviderSearchMediaResults(
+                     state = resultListState,
+                     header = searchHeader,
++                    footer = songPager,
++                    failures = unifiedFailures,
++                    showSource = unifiedCatalog,
+                     values = providerAlbums.map { ProviderSearchDestination.Album(it) },
+                     onOpen = { openDetail(SearchDetailDestination.Provider(it)) },
+                     sharedTransitionScope = searchSharedScope,
+                     selectedKey = homeSelectedKey,
+                 )
+-                source != MusicSource.Netease && kind == MeloXSearchKind.Artists -> ProviderSearchMediaResults(
++                (unifiedCatalog || source != MusicSource.Netease) && kind == MeloXSearchKind.Artists -> ProviderSearchMediaResults(
+                     state = resultListState,
+                     header = searchHeader,
++                    footer = songPager,
++                    failures = unifiedFailures,
++                    showSource = unifiedCatalog,
+                     values = providerArtists.map { ProviderSearchDestination.Artist(it) },
+                     onOpen = { openDetail(SearchDetailDestination.Provider(it)) },
+                 )
+@@ -1598,7 +1741,17 @@
+                                 SearchScopes(
+                                     kind = kind,
+                                     availableKinds = availableKinds,
+-                                    onKind = { kind = it },
++                                    onKind = { nextKind ->
++                                        if (kind != nextKind) {
++                                            kind = nextKind
++                                            providerSearchPage = 1
++                                            providerSearchHasMore = false
++                                            lxUnifiedPagination = null
++                                            unifiedFailures = emptyList()
++                                            error = null
++                                            skipSearchDebounce = true
++                                        }
++                                    },
+                                     backdrop = contentBackdrop,
+                                 )
+                             }
+@@ -2201,6 +2354,9 @@
+ private fun ProviderSearchMediaResults(
+     state: LazyListState = rememberLazyListState(),
+     header: (@Composable () -> Unit)? = null,
++    footer: (@Composable () -> Unit)? = null,
++    failures: List<UnifiedMusicService.SearchFailure> = emptyList(),
++    showSource: Boolean = false,
+     values: List<ProviderSearchDestination>,
+     onOpen: (ProviderSearchDestination) -> Unit,
+     sharedTransitionScope: SharedTransitionScope? = null,
+@@ -2208,9 +2364,21 @@
+ ) {
+     if (values.isEmpty()) {
+         // 空态也要保留 header（搜索框），否则搜索框在空结果时消失、相对位置又变了。
+-        LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
++        LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = MeloXBottomContentClearance)) {
+             header?.let { h -> item(key = "search_header") { h() } }
++            if (failures.isNotEmpty()) {
++                item(key = "search_failures") {
++                    Text(
++                        failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" },
++                        modifier = Modifier.padding(vertical = 8.dp),
++                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = .46f),
++                        fontSize = 12.sp,
++                        lineHeight = 17.sp,
++                    )
++                }
++            }
+             item { SearchEmpty(stringResource(R.string.search_no_results)) }
++            footer?.let { f -> item(key = "search_pager") { f() } }
+         }
+         return
+     }
+@@ -2221,8 +2389,23 @@
+         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = MeloXBottomContentClearance),
+     ) {
+         header?.let { h -> item(key = "search_header") { h() } }
++        if (failures.isNotEmpty()) {
++            item(key = "search_failures") {
++                Text(
++                    failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" },
++                    modifier = Modifier.padding(vertical = 8.dp),
++                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = .46f),
++                    fontSize = 12.sp,
++                    lineHeight = 17.sp,
++                )
++            }
++        }
+         items(values, key = ProviderSearchDestination::key) { item ->
+             val artworkShape = if (item.kind == MeloXSearchKind.Artists) CircleShape else RoundedCornerShape(8.dp)
++            val subtitleText = buildList {
++                if (showSource) add(item.source.displayName)
++                add(item.subtitle.ifBlank { item.kind.localizedTitle() })
++            }.joinToString(" · ")
+             SearchCardVisibility(
+                 destinationKey = item.key,
+                 selectedKey = selectedKey,
+@@ -2252,7 +2435,7 @@
+                     Column(Modifier.weight(1f)) {
+                         Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 17.sp)
+                         Text(
+-                            item.subtitle.ifBlank { item.kind.localizedTitle() },
++                            subtitleText,
+                             maxLines = 1,
+                             overflow = TextOverflow.Ellipsis,
+                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f),
+@@ -2263,6 +2446,7 @@
+                 }
+             }
+         }
++        footer?.let { f -> item(key = "search_pager") { f() } }
+     }
+ }
+ 
+@@ -2815,6 +2999,10 @@
+     history: List<String>,
+     suggestions: List<String>,
+     miguSuggestion: String?,
++    liveSongs: List<MusicTrack> = emptyList(),
++    liveLoading: Boolean = false,
++    showLiveSource: Boolean = false,
++    onLiveSongPlay: ((Int) -> Unit)? = null,
+     onHistoryClick: (String) -> Unit,
+     onHistoryRemove: (String) -> Unit,
+     onHistoryClear: () -> Unit,
+@@ -2872,6 +3060,37 @@
+             }
+             items(suggestions, key = { "suggest:$it" }) { word ->
+                 SearchSuggestionRow(text = word, isHistory = false, onClick = { onSuggestionClick(word) })
++            }
++            if (liveLoading && liveSongs.isEmpty()) {
++                item(key = "live_search_loading") {
++                    Box(
++                        Modifier.fillMaxWidth().padding(vertical = 18.dp),
++                        contentAlignment = Alignment.Center,
++                    ) { MeloXCacheArc(size = 32.dp) }
++                }
++            } else if (liveSongs.isNotEmpty() && onLiveSongPlay != null) {
++                item(key = "live_search_divider") {
++                    HorizontalDivider(
++                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
++                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f),
++                    )
++                }
++                itemsIndexed(liveSongs, key = { index, track -> "live:$index:${track.id.sourceId.value}:${track.id.value}" }) { index, track ->
++                    Box(Modifier.padding(horizontal = 8.dp)) {
++                        SearchSwipeSongRow(
++                            swipeState = null,
++                            song = MeloXLegacyUiBridge.track(track),
++                            onPlay = { onLiveSongPlay(index) },
++                            onMore = null,
++                            endAction = null,
++                            sourceLabel = track.id.sourceId.displayName.takeIf { showLiveSource },
++                        )
++                    }
++                    HorizontalDivider(
++                        modifier = Modifier.padding(horizontal = 20.dp),
++                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f),
++                    )
++                }
+             }
+         }
+     }
