@@ -74,4 +74,23 @@ class LxRuntimeSessionsTest {
         assertNotSame(bad, registry.get("unstable", ::Runtime) {})
         registry.evictAll()
     }
+
+    @Test fun withdrawnAdmissionDoesNotConstructOrLoadScript() {
+        val attempts = AtomicInteger()
+        assertThrows(IllegalStateException::class.java) {
+            registry.get("blocked", { attempts.incrementAndGet(); Runtime() }, { false }) {}
+        }
+        assertEquals(0, attempts.get())
+    }
+
+    @Test fun revokedDuringLoadClosesContextInsteadOfPublishingIt() {
+        val current = java.util.concurrent.atomic.AtomicBoolean(true)
+        val old = Runtime()
+        assertThrows(IllegalStateException::class.java) {
+            registry.get("revoked", { old }, current::get) { current.set(false) }
+        }
+        assertEquals(1, old.closes.get())
+        assertNotSame(old, registry.get("revoked", ::Runtime) {})
+        registry.evictAll()
+    }
 }

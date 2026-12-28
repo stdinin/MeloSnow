@@ -1,0 +1,37 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -93,8 +93,7 @@
+     private val pendingHttpRequests = ConcurrentHashMap.newKeySet<Int>()
+     private val pendingHttpJobs = ConcurrentHashMap<Int, Runnable>()
+     private var nextCallId = 1
+-    private val timers = ConcurrentHashMap<Int, Pair<Long, JSCallFunction>>()
+-    private var nextTimerId = 1
++    private val timers = LxTimerQueue<JSCallFunction>()
+     private val closed = AtomicBoolean(false)
+ 
+     private data class HttpResponse(
+@@ -278,9 +277,10 @@
+             // LX timers have no upper bound; only negative delays clamp to 0.
+             val delayMs = (args.getOrNull(1) as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+             val params = args.drop(2)
+-            val id = nextTimerId++
+-            timers[id] = (System.currentTimeMillis() + delayMs) to JSCallFunction { callback.call(*params.toTypedArray()) }
+-            id
++            timers.schedule(delayMs, JSCallFunction { callback.call(*params.toTypedArray()) }) ?: run {
++                Log.w(TAG, "LX timer limit reached")
++                0
++            }
+         })
+         context.globalObject.setProperty("clearTimeout", JSCallFunction { args ->
+             (args.firstOrNull() as? Number)?.toInt()?.let(timers::remove)
+@@ -852,9 +852,7 @@
+     }
+ 
+     private fun dispatchTimers() {
+-        val now = System.currentTimeMillis()
+-        val ready = timers.filterValues { (deadline) -> deadline <= now }.keys.toList()
+-        ready.forEach { id -> timers.remove(id)?.second?.call() }
++        timers.readyIds().forEach { id -> timers.remove(id)?.call() }
+     }
+ 
+     /** Converts Kotlin maps/lists into QuickJS objects by round-tripping through JSON. */
