@@ -1,0 +1,364 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXListDetailLayout.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXListDetailLayout.kt
+@@ -36,7 +36,6 @@
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.clipToBounds
+ import androidx.compose.ui.layout.Layout
+-import androidx.compose.ui.platform.LocalConfiguration
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.semantics.clearAndSetSemantics
+@@ -69,54 +68,10 @@
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.launch
+ 
+-/** Window aspect ratio, deliberately independent of device type and width classes. */
+-internal fun meloXUsesListDetail(size: IntSize, enabled: Boolean = true): Boolean =
+-    enabled && size.height > 0 && size.width > size.height
+-
+-/**
+- * 配置口径的同一个判据（2026-10-27 新增）。
+- *
+- * ## 为什么不能再用 `LocalWindowInfo.current.containerSize`
+- * 旋转时本 App 声明了 `configChanges="orientation|screenSize"` ⇒ Activity 不重建，
+- * 转屏是**同一棵树内的尺寸变化**。此时两条时间线并不同源：
+- *  - 新尺寸（布局约束）= 本次 traversal 的 measure 输入，**当帧生效**；
+- *  - `containerSize` 来自 WindowManager metrics 的异步回填，可能**晚 1 帧甚至 2 帧**。
+- *
+- * 于是竖→横的第一帧会出现「页面已按横屏分栏（`MeloXListDetailLayout` 的
+- * `BoxWithConstraints` 拿到的是真约束）」但「`MeloXApp.listDetailMode` 仍是 false
+- * ⇒ 底栏按整屏宽铺开」⇒ 下一帧才收成半宽 —— 就是用户报的**「底栏长变短」**。
+- *
+- * `LocalConfiguration` 由 `AndroidComposeView.dispatchConfigurationChanged` 更新，
+- * 与窗口 resize 在**同一次 `performTraversals`** 内、且早于 measure ⇒ 与布局约束
+- * 同帧同源。底栏与页面共用这一个判据后，两者不可能再跨帧。
+- *
+- * @see meloXUsesListDetail 的 IntSize 版本（布局真值口径，二者同义）
+- */
+-internal fun meloXUsesListDetail(configuration: Configuration, enabled: Boolean = true): Boolean =
+-    enabled && configuration.screenWidthDp > configuration.screenHeightDp
+-
+-/**
+- * **布局真值**口径（2026-10-27 定案，优先级高于上面两个口径）。
+- *
+- * ## 为什么最终必须用 `Constraints`
+- * 上面两条（[IntSize] / [Configuration]）都还是「描述性输入」：前者是 WindowManager
+- * 异步回填的 metrics，后者是 `Resources` 的配置派发 —— 两者都**可能比本次 measure 的
+- * 约束晚 1~N 帧**（转屏时 WM 先 resize 窗口、配置派发走另一条主线程消息，谁先到不保证）。
+- * 只要判据比约束晚，就会有一帧「窗口已经横了、判据还说是竖屏」⇒ 底栏按整屏宽铺开
+- * ⇒ 下一帧才收成半宽 —— 用户报的**「竖转横底栏长变短」**（改 `Configuration` 口径后
+- * 仍偶发，说明配置派发同样会滞后）。
+- *
+- * 而 `Constraints` 是**本次 measure 的输入本身**：`BoxWithConstraints` 在 measure 阶段
+- * 做 subcompose ⇒ 内容在同一帧就拿到新约束 ⇒ 与它旁边的兄弟（`MeloXPositionedChrome`
+- * 的 measure lambda 里的 `constraints`）**天然同源同帧**，不存在跨帧的可能。
+- *
+- * ⚠ 判据只能有一个出处，且**必须是离布局最近的那一个**：`MeloXListDetailLayout` 用
+- *   `BoxWithConstraints` 的 `constraints`，底栏用 `MeloXPositionedChrome` 的 `constraints`。
+- *   两者都是满屏节点 ⇒ 同一个值。
+- */
+-internal fun meloXUsesListDetail(constraints: Constraints, enabled: Boolean = true): Boolean =
+-    enabled && constraints.hasBoundedWidth && constraints.hasBoundedHeight &&
+-        constraints.maxWidth > constraints.maxHeight
++internal fun meloXUsesListDetail(configuration: Configuration, enabled: Boolean): Boolean =
++    tabletUsesListDetail(configuration.screenWidthDp, configuration.screenHeightDp, enabled)
++
++internal val LocalMeloXPaneFraction = staticCompositionLocalOf<androidx.compose.runtime.MutableState<Float>?> { null }
+ 
+ internal val LocalMeloXPaneSize = staticCompositionLocalOf<IntSize?> { null }
+ internal val LocalMeloXListDetail = staticCompositionLocalOf { false }
+@@ -211,7 +166,7 @@
+     // ★ 2026-10-25 同步上游 0.7.0：上游把这段改成 `when` 判据并新增网易云登录页
+     //   （MeloXNeteaseLoginActivity）；本地把「私信页」那一项保留在同一个 `when` 里。
+     val config = resources.configuration
+-    val singlePane = !MeloXSettingsRuntime.splitScreenEnabled || config.screenWidthDp <= config.screenHeightDp
++    val singlePane = !meloXUsesListDetail(config, MeloXSettingsRuntime.splitScreenEnabled)
+     val settingsPage = when (intent.component?.className) {
+         MeloXSettingsDetailActivity::class.java.name,
+         MeloXAccountActivity::class.java.name,
+@@ -293,17 +248,14 @@
+ ) {
+     val context = LocalContext.current
+     val divider = MaterialTheme.colorScheme.outlineVariant
+-    // ★ 2026-10-27（第二次）：判据改用 **BoxWithConstraints 的布局真值**
+-    //   （`meloXUsesListDetail(Constraints)`，见其 kdoc）。
+-    //   上一轮换成 `LocalConfiguration` 后仍偶发「底栏长变短」⇒ 证明配置派发同样会
+-    //   晚于窗口 resize；只有 measure 的 `Constraints` 与布局**天然同帧**。
+-    //   ⚠ 必须写在 `BoxWithConstraints` **内部**：`constraints` 只在那个 scope 里存在，
+-    //     而且 subcompose 是在 measure 阶段跑的 ⇒ 同一帧拿到新约束。
++    val fraction = LocalMeloXPaneFraction.current
+     BoxWithConstraints(Modifier.fillMaxSize()) {
+-        val split = meloXUsesListDetail(constraints, MeloXSettingsRuntime.splitScreenEnabled)
+         val density = LocalDensity.current
+-        val size = with(density) { IntSize(maxWidth.roundToPx(), maxHeight.roundToPx()) }
+-        val leftWidth = if (split) size.width / 2 else size.width
++        val split = constraints.hasBoundedWidth && constraints.hasBoundedHeight &&
++            tabletUsesListDetail(maxWidth.value.toInt(), maxHeight.value.toInt(), MeloXSettingsRuntime.splitScreenEnabled)
++        val size = IntSize(constraints.maxWidth, constraints.maxHeight)
++        val minimum = with(density) { TabletMinimumPaneDp.dp.roundToPx() }
++        val leftWidth = if (split) tabletPaneBoundary(size.width, minimum, fraction?.value ?: .5f) else size.width
+         val rightSize = IntSize(if (split) size.width - leftWidth else size.width, size.height)
+         fun topClearance(right: Boolean) = if (!split) 0.dp else {
+             val nav = MeloXSettingsRuntime.splitNavigationPosition
+@@ -380,18 +332,25 @@
+                     }
+                 }
+                 Box(Modifier.background(divider))
++                if (split && fraction != null) {
++                    MeloXPaneDivider(size.width, minimum, leftWidth, fraction)
++                }
+             },
+         ) { measurables, constraints ->
+             val width = constraints.maxWidth
+             val height = constraints.maxHeight
+-            val left = if (split) width / 2 else width
++            val left = leftWidth
+             val primary = measurables[0].measure(Constraints.fixed(left, height))
+             val secondary = measurables[1].measure(Constraints.fixed(if (split) width - left else width, height))
+             val line = measurables[2].measure(Constraints.fixed(if (split) 1 else 0, height))
++            val handle = measurables.getOrNull(3)?.measure(
++                Constraints.fixed(48.dp.roundToPx(), 48.dp.roundToPx()),
++            )
+             layout(width, height) {
+                 primary.place(0, 0)
+                 secondary.place(if (split) left else 0, 0)
+                 line.place(left, 0)
++                handle?.place(left - handle.width / 2, (height - handle.height) / 2)
+             }
+         }
+     }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXPositionedChrome.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXPositionedChrome.kt
+@@ -15,7 +15,6 @@
+ import androidx.compose.ui.unit.dp
+ import com.lladlam.melox.BuildConfig
+ import com.lladlam.melox.ui.settings.MeloXSplitChromePosition
+-import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
+ import kotlin.math.roundToInt
+ 
+ internal data class MeloXChromeOffsets(val navigation: IntOffset, val miniPlayer: IntOffset)
+@@ -48,8 +47,8 @@
+     safeRight: Int = margin,
+     safeTop: Int = margin,
+     bottomMargin: Int = margin,
++    divider: Int = viewport.width / 2,
+ ): IntRect {
+-    val divider = viewport.width / 2
+     var left = if (position.right) divider + margin else safeLeft.coerceAtLeast(margin)
+     var right = if (position.right) viewport.width - safeRight.coerceAtLeast(margin) else divider - margin
+     // A rail owns the OUTER edge. A second rail, or a horizontal dock, sits inward.
+@@ -74,10 +73,11 @@
+     safeTop: Int = gap,
+     coupledProgress: Float = 0f,
+     bottomMargin: Int = gap,
++    divider: Int = viewport.width / 2,
+ ): MeloXChromeOffsets {
+     fun anchor(size: IntSize, position: MeloXSplitChromePosition, mini: Boolean): IntOffset {
+         val other = if (mini) navigationPosition else miniPlayerPosition.takeIf { miniPlayer.height > 0 }
+-        val area = meloXChromeArea(viewport, position, other, mini, gap, railWidth, safeLeft, safeRight, safeTop, bottomMargin)
++        val area = meloXChromeArea(viewport, position, other, mini, gap, railWidth, safeLeft, safeRight, safeTop, bottomMargin, divider)
+         return IntOffset(
+             if (position.right) area.right - size.width else area.left,
+             when (position.vertical) {
+@@ -144,6 +144,7 @@
+ ) {
+     val safeInsets = WindowInsets.safeDrawing
+     val direction = LocalLayoutDirection.current
++    val fraction = LocalMeloXPaneFraction.current
+     Layout(
+         modifier = modifier,
+         content = {
+@@ -153,13 +154,7 @@
+     ) { measurables, constraints ->
+         val width = constraints.maxWidth
+         val height = constraints.maxHeight
+-        // ★★ 2026-10-27 兜底：**宽度判据最终以本次 measure 的约束为准**。
+-        //   传入的 `split` 现在已经是布局真值（`BoxWithConstraints` 的 constraints），
+-        //   这里再按**本节点的约束**或一次，是给「将来有人又把配置口径传回来」留的保险：
+-        //   只要窗口已经是横的（`width > height`），就绝不允许走「整屏宽」那条分支 ——
+-        //   那条分支正是「底栏长变短」的唯一成因（`minWidth = maxWidth = width`）。
+-        //   ⚠ 用 OR 而不是覆盖：非横屏时仍完全听传入值（`splitScreenEnabled` 关闭等场景）。
+-        val splitEffective = split || (MeloXSettingsRuntime.splitScreenEnabled && width > height)
++        val divider = tabletPaneBoundary(width, TabletMinimumPaneDp.dp.roundToPx(), fraction?.value ?: .5f)
+         val viewport = IntSize(width, height)
+         val gap = 8.dp.roundToPx()
+         val railWidth = 72.dp.roundToPx()
+@@ -169,23 +164,23 @@
+         val safeRight = safeInsets.getRight(this, direction).coerceAtLeast(gap)
+         val safeTop = safeInsets.getTop(this).coerceAtLeast(gap)
+         fun controlConstraints(position: MeloXSplitChromePosition, other: MeloXSplitChromePosition?, mini: Boolean): Constraints {
+-            if (!splitEffective) return Constraints(minWidth = width, maxWidth = width, maxHeight = height)
+-            val area = meloXChromeArea(viewport, position, other, mini, gap, railWidth, safeLeft, safeRight, safeTop, bottomMargin)
++            if (!split) return Constraints(minWidth = width, maxWidth = width, maxHeight = height)
++            val area = meloXChromeArea(viewport, position, other, mini, gap, railWidth, safeLeft, safeRight, safeTop, bottomMargin, divider)
+             val childWidth = if (position.isSideRail) railWidth.coerceAtMost(area.width) else area.width
+             return Constraints(minWidth = childWidth, maxWidth = childWidth, maxHeight = area.height)
+         }
+         val nav = measurables[0].measure(controlConstraints(navigationPosition, miniPlayerPosition.takeIf { hasMedia }, false))
+-        val mini = measurables[1].measure(if (splitEffective && hasMedia) controlConstraints(miniPlayerPosition, navigationPosition, true) else Constraints.fixed(0, 0))
+-        val offsets = if (splitEffective) meloXChromeOffsets(
++        val mini = measurables[1].measure(if (split && hasMedia) controlConstraints(miniPlayerPosition, navigationPosition, true) else Constraints.fixed(0, 0))
++        val offsets = if (split) meloXChromeOffsets(
+             viewport, IntSize(nav.width, nav.height), IntSize(mini.width, mini.height),
+             navigationPosition, miniPlayerPosition, gap, railWidth, safeLeft, safeRight, safeTop, coupledProgress,
+-            bottomMargin,
++            bottomMargin, divider,
+         ) else MeloXChromeOffsets(IntOffset.Zero, IntOffset.Zero)
+         // 🔬 2026-10-27 转屏取证：`split` / 窗口宽 / 导航约束宽三者**同帧**的真值。
+         //   （历史上仅诊断构建启用；诊断器已于 2026-10-30 移除。）
+         //   ⚠ 必须写在 `layout { }` **之前**：measure lambda 的最后一条语句必须是
+         //     `layout(...)`（它返回 MeasureResult），写到后面返回值会变成 Unit。
+-        layout(width, if (splitEffective) height else nav.height) {
++        layout(width, if (split) height else nav.height) {
+             nav.place(offsets.navigation)
+             mini.place(offsets.miniPlayer)
+         }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt
+@@ -227,6 +227,10 @@
+ import androidx.compose.foundation.verticalScroll
+ import androidx.compose.animation.animateContentSize
+ import com.lladlam.melox.ui.layout.meloXUsesListDetail
++import com.lladlam.melox.ui.layout.LocalMeloXPaneFraction
++import com.lladlam.melox.ui.layout.TabletMinimumPaneDp
++import com.lladlam.melox.ui.layout.tabletPaneBoundary
++import com.lladlam.melox.ui.layout.tabletUsesListDetail
+ import androidx.compose.ui.platform.LocalWindowInfo
+ import com.lladlam.melox.ui.player.MeloXImmersivePlaybackEffect
+ import com.lladlam.melox.ui.player.MiniPlayerInlineVerticalTravel
+@@ -356,6 +360,7 @@
+     //   WindowManager metrics 异步回填、可能晚 1~2 帧，而布局约束当帧生效 ⇒ 会出现
+     //   「页面已分栏、底栏仍按整屏宽铺开」的一帧 —— 用户报的「竖转横底栏长变短」。
+     //   推导见 `meloXUsesListDetail(Configuration)` 的 kdoc。
++    val paneFraction = rememberSaveable { mutableStateOf(.5f) }
+     val windowConfiguration = LocalConfiguration.current
+     val listDetailMode = meloXUsesListDetail(windowConfiguration, MeloXSettingsRuntime.splitScreenEnabled)
+     // 🔴🔴 2026-12-13（用户：「横屏关掉上滑收缩机制」）：
+@@ -826,6 +831,17 @@
+         onDispose { MeloXShellGeom.onFrame = null }
+     }
+     val windowSizePx = LocalWindowInfo.current.containerSize
++    val windowWidthDp = with(density) { windowSizePx.width.toDp() }
++    val windowHeightDp = with(density) { windowSizePx.height.toDp() }
++    val viewportSplit = if (windowSizePx.width > 0 && windowSizePx.height > 0) {
++        tabletUsesListDetail(windowWidthDp.value.toInt(), windowHeightDp.value.toInt(), MeloXSettingsRuntime.splitScreenEnabled)
++    } else listDetailMode
++    val viewportWidth = if (windowSizePx.width > 0) windowSizePx.width else
++        with(density) { windowConfiguration.screenWidthDp.dp.roundToPx() }
++    val leftPaneWidth = with(density) {
++        tabletPaneBoundary(viewportWidth, TabletMinimumPaneDp.dp.roundToPx(), paneFraction.value).toDp()
++    }
++    val rightPaneWidth = with(density) { viewportWidth.toDp() } - leftPaneWidth
+     SideEffect {
+         // 幂等写普通字段（不是 State）：窗口尺寸 / density / 系统圆角都只在配置变化时变。
+         // 放在 `SideEffect` 而不是组合体里，是为了不与「组合期禁副作用」那条纪律打架 ——
+@@ -1276,6 +1292,7 @@
+       CompositionLocalProvider(
+         *buildList {
+           add(LocalMeloXBackdrop provides pageBackdrop)
++          add(LocalMeloXPaneFraction provides paneFraction)
+           // port/glasmio：整棵 App 内容树（页面内容 + 底部 chrome）共用同一份 Glasmio
+           //   录制背板 ⇒ 资料库分段条这类「页面内控件」也能直接拿到，不必各自重建录制节点。
+           add(LocalGlasmioBackdrop provides glasmioChromeBackdrop)
+@@ -2079,7 +2096,8 @@
+                         if (recedeDisabled) Modifier else Modifier.meloXChromeRecedeLayer(playerOpenProgressState),
+                     ),
+             ) {
+-                val chromeSplit = meloXUsesListDetail(constraints, MeloXSettingsRuntime.splitScreenEnabled)
++                val chromeSplit = constraints.hasBoundedWidth && constraints.hasBoundedHeight &&
++                    tabletUsesListDetail(maxWidth.value.toInt(), maxHeight.value.toInt(), MeloXSettingsRuntime.splitScreenEnabled)
+                 // 🔴 2026-12-13：与 `chromeSplit` **同帧同源**的横屏真值（本次 measure 的约束）。
+                 //   给 `MeloXBottomChrome` 判「横屏 + 关分屏」的连体模式用 —— 那里原来自己读
+                 //   `LocalConfiguration`，转屏期间会与约束口径错帧 ⇒ 底栏玻璃消失（见参数 kdoc）。
+@@ -2343,8 +2361,7 @@
+                             //   ⇒ 同时用 `hideMiniBar` 压掉 sheet 那份横条，避免两条并存。
+                             //   ⚠ 仅「导航也在侧栏」时启用：dock 档（nav 在顶/底）的 chrome
+                             //     是横向胶囊，没有承载竖柱的槽位，那里保持原有横条行为。
+-                            val miniSideRailNow = MeloXSettingsRuntime.splitScreenEnabled &&
+-                                windowSizePx.width > windowSizePx.height &&
++                            val miniSideRailNow = viewportSplit &&
+                                 MeloXSettingsRuntime.splitNavigationPosition.isSideRail &&
+                                 MeloXSettingsRuntime.splitMiniPlayerPosition.isSideRail
+                             if (miniSideRailNow && playbackState.hasMedia) {
+@@ -2378,7 +2395,7 @@
+                 exit = meloXPageExit(),
+                 modifier = Modifier
+                     .fillMaxHeight()
+-                    .fillMaxWidth(if (listDetailMode) 0.5f else 1f)
++                    .then(if (viewportSplit) Modifier.width(rightPaneWidth) else Modifier.fillMaxWidth())
+                     .align(Alignment.TopEnd)
+                     .zIndex(15f),
+             ) {
+@@ -2434,7 +2451,6 @@
+                 //   ⇒ 按「迷你栏位置设置」把它约束成**半个屏幕宽**并贴对应半屏：
+                 //     选左 = 左半屏（右侧留半屏宽）、选右 = 右半屏（左侧留半屏宽）。
+                 //   竖屏（非分屏）与侧栏档保持两边 0 ⇒ 逐像素不变。
+-                val splitDockMiniWidth: androidx.compose.ui.unit.Dp
+                 val splitDockMiniSideStart: androidx.compose.ui.unit.Dp
+                 val splitDockMiniSideEnd: androidx.compose.ui.unit.Dp
+                 // ⚠ 判据必须用**容器真实尺寸**（与底栏 `chromeSplit` 同源），不能用
+@@ -2452,31 +2468,21 @@
+                 //     · 迷你栏 = meilox `LandscapeMiniPlayer`（64dp 高、≤720dp、居中贴底）
+                 //   ⚠ 判据与 `splitChromeNow` 同源（窗口真实尺寸 + 同一个设置开关），
+                 //     转屏那一帧不会出现「分屏真值 + 非分屏真值」矛盾组合。
+-                val landscapeUnifiedNow = !MeloXSettingsRuntime.splitScreenEnabled &&
+-                    windowSizePx.width > windowSizePx.height
+-                val splitChromeNow = MeloXSettingsRuntime.splitScreenEnabled &&
+-                    windowSizePx.width > windowSizePx.height
++                val splitChromeNow = viewportSplit
++                val landscapeUnifiedNow = !splitChromeNow && windowSizePx.width > windowSizePx.height
+                 val splitSideRailNow = splitChromeNow &&
+                     MeloXSettingsRuntime.splitNavigationPosition.isSideRail
+                 val splitDockNow = splitChromeNow &&
+                     !MeloXSettingsRuntime.splitNavigationPosition.isSideRail
+                 if (splitChromeNow) {
+-                    splitDockMiniWidth = if (windowSizePx.width > 0) {
+-                        with(density) { (windowSizePx.width / 2).toDp() }
+-                    } else {
+-                        windowConfiguration.screenWidthDp.dp / 2
+-                    }
+-                    // 贴左 = 右侧留半个屏宽；贴右 = 左侧留半个屏宽。
+-                    // ⚠ 用 padding（改约束）而不是给宿主加 width —— 后者实测玻璃不画。
+                     if (MeloXSettingsRuntime.splitMiniPlayerPosition.right) {
+-                        splitDockMiniSideStart = splitDockMiniWidth
++                        splitDockMiniSideStart = leftPaneWidth
+                         splitDockMiniSideEnd = 0.dp
+                     } else {
+                         splitDockMiniSideStart = 0.dp
+-                        splitDockMiniSideEnd = splitDockMiniWidth
++                        splitDockMiniSideEnd = rightPaneWidth
+                     }
+                 } else {
+-                    splitDockMiniWidth = androidx.compose.ui.unit.Dp.Unspecified
+                     splitDockMiniSideStart = 0.dp
+                     splitDockMiniSideEnd = 0.dp
+                 }
+--- a/android/app/src/test/kotlin/com/lladlam/melox/ui/layout/MeloXSplitChromeLayoutTest.kt
++++ b/android/app/src/test/kotlin/com/lladlam/melox/ui/layout/MeloXSplitChromeLayoutTest.kt
+@@ -12,9 +12,23 @@
+ 
+     @Test
+     fun switchOverridesLandscapeDetection() {
+-        assertTrue(meloXUsesListDetail(IntSize(800, 360)))
+-        assertFalse(meloXUsesListDetail(IntSize(800, 360), enabled = false))
+-        assertFalse(meloXUsesListDetail(IntSize(360, 800)))
++        assertTrue(tabletUsesListDetail(1000, 640, enabled = true))
++        assertFalse(tabletUsesListDetail(1000, 640, enabled = false))
++        assertFalse(tabletUsesListDetail(640, 1000, enabled = true))
++    }
++
++    @Test
++    fun resizedNavigationAndMiniPlayerUseTheContentBoundary() {
++        val size = IntSize(1000, 650)
++        val boundary = tabletPaneBoundary(size.width, 360, .4f)
++        val nav = IntSize(384, 72)
++        val mini = IntSize(584, 68)
++        val result = meloXChromeOffsets(
++            size, nav, mini, MeloXSplitChromePosition.BottomLeft, MeloXSplitChromePosition.BottomRight,
++            gap = 8, divider = boundary,
++        )
++        assertEquals(boundary - 8, result.navigation.x + nav.width)
++        assertEquals(boundary + 8, result.miniPlayer.x)
+     }
+ 
+     @Test
