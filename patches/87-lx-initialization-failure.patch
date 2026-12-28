@@ -1,0 +1,97 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -73,9 +73,14 @@
+  * - setTimeout
+  * - Promise draining so async handlers resolve before the caller continues.
+  */
+-class LxUserRuntime(
+-    private val httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.thirdPartyAndMedia,
++class LxUserRuntime internal constructor(
++    private val httpClient: OkHttpClient,
++    private val initializationTimeoutMs: Long,
+ ) : Closeable {
++    constructor(
++        httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.thirdPartyAndMedia,
++    ) : this(httpClient, ACTION_TIMEOUT_MS)
++
+     private val runtimeThread = LxRuntimeThread()
+     private lateinit var context: QuickJSContext
+     private var requestHandler: JSFunction? = null
+@@ -115,7 +120,12 @@
+ 
+     private var loaded = false
+ 
+-    fun load(script: LxUserScript): LxUserScriptMetadata = runtimeThread.call { loadOnRuntimeThread(script) }
++    fun load(script: LxUserScript): LxUserScriptMetadata = try {
++        runtimeThread.call { loadOnRuntimeThread(script) }
++    } catch (error: Exception) {
++        close()
++        throw error
++    }
+ 
+     private fun loadOnRuntimeThread(script: LxUserScript): LxUserScriptMetadata {
+         if (loaded) return script.metadata
+@@ -177,14 +187,9 @@
+         val returned = if (handler != null) {
+             handler.call(requestArg)
+         } else {
+-            val global = context.globalObject
+-            val globalFunction = global.getJSFunctionProperty("musicUrl")
+-            val module = global.getJSObjectProperty("module")
+-            val exported = module?.getJSObjectProperty("exports")
+-            val function = globalFunction ?: exported?.getJSFunctionProperty("musicUrl")
+-            if (function == null) {
+-                throw IllegalStateException("LX request handler is not registered")
+-            }
++            if (action != "musicUrl") throw IllegalStateException("LX request handler is not registered")
++            val function = legacyMusicUrlHandler()
++                ?: throw IllegalStateException("LX request handler is not registered")
+             val musicInfo = (args["musicInfo"] as? Map<*, *>)
+                 ?.let { createJsObject(it.toStringKeyedMap()) }
+                 ?: createJsObject(args)
+@@ -782,25 +787,31 @@
+         if (done.count != 0L) throw TimeoutException("LX script action timed out")
+     }
+ 
++    private fun legacyMusicUrlHandler(): JSFunction? {
++        val global = context.globalObject
++        return global.getJSFunctionProperty("musicUrl")
++            ?: global.getJSObjectProperty("module")?.getJSObjectProperty("exports")?.getJSFunctionProperty("musicUrl")
++    }
++
+     private fun drainScriptInitialization() {
+-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ACTION_TIMEOUT_MS)
+-        while (System.nanoTime() < deadline) {
++        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(initializationTimeoutMs)
++        while (true) {
+             check(!closed.get()) { "LX runtime is closed" }
++            if (System.nanoTime() >= deadline) throw TimeoutException("LX script initialization timed out")
+             dispatchTimers()
+             processPendingHttpResponses()
+             runCatching { context.evaluate("void 0") }
+-            // Listener registration may precede the asynchronous inited handshake.
+-            if (initedSent && requestHandler != null) return
+-            val hasPendingWork = pendingHttpRequests.isNotEmpty() ||
+-                pendingHttpResponses.isNotEmpty() || timers.isNotEmpty()
+-            // Keep legacy scripts that do not send inited compatible once all
+-            // asynchronous work has drained. Do not wait forever for idle scripts.
+-            if (!hasPendingWork) return
+-            synchronized(drainSignal) {
+-                if (pendingHttpResponses.isEmpty()) drainSignal.wait(5)
+-            }
+-        }
+-        Log.w(TAG, "LX script initialization deadline reached inited=$initedSent")
++            val pending = pendingHttpRequests.isNotEmpty() || pendingHttpResponses.isNotEmpty() || timers.isNotEmpty()
++            val handlerReady = requestHandler != null || (!pending && legacyMusicUrlHandler() != null)
++            when (lxInitializationState(initedSent, handlerReady, pending, System.nanoTime() >= deadline)) {
++                LxInitializationState.Ready -> return
++                LxInitializationState.MissingHandler -> throw IllegalStateException("LX request handler is not registered")
++                LxInitializationState.TimedOut -> throw TimeoutException("LX script initialization timed out")
++                LxInitializationState.Waiting -> synchronized(drainSignal) {
++                    if (pendingHttpResponses.isEmpty()) drainSignal.wait(5)
++                }
++            }
++        }
+     }
+ 
+     private fun dispatchTimers() {

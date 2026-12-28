@@ -70,4 +70,21 @@ class LxNativeRuntimeInteropTest {
             assertEquals(true, result["empty"])
         }
     }
+
+    @Test fun stalledInitializationClosesThePartialRuntimeAndAFreshLegacySourceCanLoad() {
+        val client = OkHttpClient.Builder().addInterceptor { error("No HTTP expected") }.build()
+        LxUserRuntime(client, initializationTimeoutMs = 100).use { runtime ->
+            assertThrows(java.util.concurrent.TimeoutException::class.java) {
+                runtime.load(LxUserScript("""
+                    lx.on("request", () => "https://example.invalid/partial")
+                    setTimeout(() => {}, 30_000)
+                """.trimIndent()))
+            }
+            assertThrows(IllegalStateException::class.java) { runtime.supportsSource("kw") }
+        }
+        LxUserRuntime(client).use { runtime ->
+            runtime.load(LxUserScript("module.exports.musicUrl = () => 'https://example.invalid/legacy'"))
+            assertEquals("https://example.invalid/legacy", runtime.callAction("musicUrl", mapOf("source" to "kw")))
+        }
+    }
 }
