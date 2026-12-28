@@ -127,4 +127,13 @@ class LxKuwoCatalogTest {
         assertEquals("8", feed.newSongs.single().id.value)
         assertTrue(catalog.chart(feed.rankings[1], 1, 1).hasMore)
     }
+    @Test fun repeatedDiscoveryRowsUseIdentityWhileRawPageWidthIsPreserved() {
+        val albums = JSONObject("""{"abslist":[{"albumid":5,"name":"first"},{"albumid":5,"name":"duplicate"}]}""")
+        val result = kwResults(albums, 1, 2, ::kwAlbumRow)
+        assertEquals(listOf("first"), result.items.map { it.title })
+        assertTrue(result.hasMore)
+        val lists = org.json.JSONArray("""[{"digest":8,"id":9,"name":"first"},{"digest":8,"id":9,"name":"duplicate"}]""")
+        assertEquals(1, kwPlaylistPage(lists, 1, 2, -1).items.size)
+        assertTrue(kwPlaylistPage(lists, 1, 2, -1).hasMore)
+    }
 }

@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import com.lladlam.melox.core.network.lxCatalogCall
+import com.lladlam.melox.core.network.distinctLxCatalogEntries
 import com.lladlam.melox.core.network.readBoundedBytes
 import com.lladlam.melox.core.network.LX_SONG_RESPONSE_LIMIT
 import okhttp3.CookieJar
@@ -131,7 +132,7 @@ internal class LxQqCatalog(
                 ))
             }
         }
-        return MusicPage(rows, index, limit, total, list.length() > 0 &&
+        return MusicPage(rows.distinctLxCatalogEntries(), index, limit, total, list.length() > 0 &&
             (total?.let { index.toLong() * limit < it } ?: (list.length() == limit)))
     }
 
@@ -174,7 +175,7 @@ internal class LxQqCatalog(
                 ?: throw IOException("QQ 音乐分类搜索缺少结果列表")
             val rows = (0 until list.length()).mapNotNull { list.optJSONObject(it)?.let(parse) }
             val total = data.optJSONObject("meta")?.optLong("sum", -1L)?.takeIf { it >= 0 }
-            MusicPage(rows, index, limit, total, list.length() > 0 &&
+            MusicPage(rows.distinctLxCatalogEntries(), index, limit, total, list.length() > 0 &&
                 (total?.let { index.toLong() * limit < it } ?: (list.length() == limit)))
         }
 

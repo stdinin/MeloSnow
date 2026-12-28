@@ -3,6 +3,7 @@ package com.lladlam.melox.core.provider.kuwo
 import com.lladlam.melox.core.music.model.*
 import kotlinx.coroutines.async
 import com.lladlam.melox.core.network.lxCatalogCall
+import com.lladlam.melox.core.network.distinctLxCatalogEntries
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -197,7 +198,7 @@ internal fun kwPlaylistPage(rows: org.json.JSONArray, page: Int, size: Int, coun
             ))
         }
     }
-    return MusicPage(items, page, size, total, rows.length() > 0 &&
+    return MusicPage(items.distinctLxCatalogEntries(), page, size, total, rows.length() > 0 &&
         (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)))
 }
 
@@ -205,7 +206,7 @@ internal fun <T : Any> kwResults(data: JSONObject, page: Int, size: Int, parse: 
     val rows = kwSearchRows(data)
     val items = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.let(parse) }
     val total = data.optLong("TOTAL", -1L).takeIf { it >= 0L }
-    return MusicPage(items, page, size, total, rows.length() > 0 &&
+    return MusicPage(items.distinctLxCatalogEntries(), page, size, total, rows.length() > 0 &&
         (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)))
 }
 
