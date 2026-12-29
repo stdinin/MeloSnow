@@ -41,7 +41,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.streams[self.path] += 1
             attempt = self.streams[self.path]
         print(f'path={self.path} attempt={attempt} range={offset}', flush=True)
-        if self.path.startswith('/expired-') or (self.path == '/backup.wav' and self.headers.get('User-Agent') != 'MeloSnow QA backup'):
+        backup_headers_ok = (self.headers.get('User-Agent') == 'MeloSnow QA backup' and
+                             self.headers.get('Referer') == f'http://127.0.0.1:{self.server.server_port}/fixture')
+        if self.path.startswith('/expired-') or (self.path == '/backup.wav' and not backup_headers_ok):
             self.send_error(410)
             return
         partial = self.headers.get('Range') is not None

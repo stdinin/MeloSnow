@@ -83,7 +83,10 @@ class PlaybackStabilityDeviceTest {
 
             ThirdPartyMusicSourceConsentStore.accept(context)
             sources += install("QA expired", "{ url: '$origin/expired-' + ++requests + '.wav' }")
-            sources += install("QA backup", "{ url: '$origin/backup.wav', headers: {'User-Agent': 'MeloSnow QA backup'} }")
+            sources += install("QA backup", """{
+                url: '$origin/backup.wav',
+                headers: {'User-Agent': 'MeloSnow QA backup', 'Referer': '$origin/fixture'}
+            }""")
             val syntheticId = Long.MAX_VALUE
             val lxItem = item("lx-fixture", NeteasePlaybackResolver.uriForSong(
                 syntheticId, MusicQuality.Standard, title = "Synthetic LX tone", artist = "MeloSnow QA",
