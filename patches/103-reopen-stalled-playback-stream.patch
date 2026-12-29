@@ -1,0 +1,39 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
+@@ -227,9 +227,14 @@
+                             }
+                             LxStreamRecovery.Decision.Unrelated -> Unit
+                         }
+-                        if (MeloXNetworkAvailability.isOnline(this@MeloXPlaybackService) &&
+-                            attemptPlaybackRecovery(active, reason = "buffering_timeout", forceDisableOffload = false)) {
+-                            scheduleStallWatchdog()
++                        if (MeloXNetworkAvailability.isOnline(this@MeloXPlaybackService)) {
++                            if (attemptPlaybackRecovery(active, reason = "buffering_timeout", forceDisableOffload = false)) {
++                                scheduleStallWatchdog()
++                            } else {
++                                active.pause()
++                                active.stop()
++                                MeloXPlaybackNotice.show(this@MeloXPlaybackService, "音源加载超时，已停止自动重试")
++                            }
+                             return
+                         }
+                     }
+@@ -1867,7 +1872,7 @@
+                 if (player !== active || !active.playWhenReady || active.currentMediaItemIndex != index ||
+                     current?.localConfiguration?.uri != uri ||
+                     current.mediaMetadata.extras?.getString(PlaybackCommands.QUEUE_ENTRY_ID_KEY) != entry) return@post
+-                reopenLxStream(active, index, active.currentPosition)
++                reopenPlaybackStream(active, index, active.currentPosition)
+             }
+         }
+         return decision
+@@ -1931,8 +1936,7 @@
+                 current?.mediaId != mediaId || current.localConfiguration?.uri != uri ||
+                 current.mediaMetadata.extras?.getString(PlaybackCommands.QUEUE_ENTRY_ID_KEY) != queueEntry) return@launch
+             runCatching {
+-                active.seekTo(resumeIndex, resumePosMs)
+-                active.prepare()
++                reopenPlaybackStream(active, resumeIndex, resumePosMs)
+             }.onFailure { Log.e(TAG, "Playback recovery seek/prepare failed", it) }
+         }
+         return true

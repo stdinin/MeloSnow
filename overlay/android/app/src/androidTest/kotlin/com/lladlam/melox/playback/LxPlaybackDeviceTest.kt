@@ -284,7 +284,7 @@ class LxPlaybackDeviceTest {
                         errors += error.errorCode
                         if (hasStaleLinkCause(error) && resolver.lxRecovery.fail(uri) == LxStreamRecovery.Decision.Retry) {
                             val pos = active.currentPosition
-                            Handler(Looper.getMainLooper()).post { reopenLxStream(active, 0, pos) }
+                            Handler(Looper.getMainLooper()).post { reopenPlaybackStream(active, 0, pos) }
                         }
                     }
                 })
