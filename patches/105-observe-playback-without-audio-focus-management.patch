@@ -1,0 +1,22 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
+@@ -1226,8 +1226,8 @@
+                 ),
+             )
+
+-        val active = buildPlayer(managesAudioFocus = shouldManageAudioFocus())
+-            player = active
++        val active = buildPlayer(managesAudioFocus = shouldManageAudioFocus(), observesSession = true)
++        player = active
+         val sessionActivityIntent = Intent(this, MainActivity::class.java).apply {
+             action = MainActivity.ACTION_OPEN_NOW_PLAYING
+             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+@@ -1666,7 +1666,7 @@
+
+     private fun buildPlayer(
+         managesAudioFocus: Boolean,
+-        observesSession: Boolean = managesAudioFocus,
++        observesSession: Boolean,
+     ): ExoPlayer {
+         val mixEqualizer = MeloXAutoMixEqualizerProcessor()
+         lateinit var deckTarget: PlayerMessage.Target
