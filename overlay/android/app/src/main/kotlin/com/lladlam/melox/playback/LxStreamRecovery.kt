@@ -36,35 +36,44 @@ internal class LxStreamRecovery(private val elapsedMs: () -> Long = { System.nan
     private val entries = object : LinkedHashMap<String, Entry>(64, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean = size > 64
     }
-    private data class Resolution(val startedAt: Long, val callers: Int = 1)
+    class Resolution internal constructor(
+        internal val uri: String,
+        val plan: LxRecoveryPlan,
+        internal val watchesTimeout: Boolean,
+    )
 
-    private val resolving = mutableMapOf<String, Resolution>()
+    private class PendingResolution(val startedAt: Long) {
+        val callers = mutableSetOf<Resolution>()
+    }
+
+    private val resolving = mutableMapOf<String, PendingResolution>()
 
     enum class Decision { Retry, Wait, Exhausted, Unrelated }
     enum class Lookup { Idle, Pending, TimedOut }
 
-    @Synchronized fun begin(uri: String): LxRecoveryPlan {
-        val current = resolving[uri]
-        resolving[uri] = current?.copy(callers = current.callers + 1) ?: Resolution(elapsedMs())
-        return plan(uri)
+    @Synchronized fun begin(uri: String, watchTimeout: Boolean = true): Resolution {
+        val pending = resolving.getOrPut(uri) { PendingResolution(elapsedMs()) }
+        return Resolution(uri, plan(uri), watchTimeout).also { pending.callers.add(it) }
     }
 
-    @Synchronized fun finish(uri: String) {
-        val current = resolving[uri] ?: return
-        if (current.callers == 1) resolving.remove(uri)
-        else resolving[uri] = current.copy(callers = current.callers - 1)
+    @Synchronized fun finish(resolution: Resolution) {
+        val pending = resolving[resolution.uri] ?: return
+        if (pending.callers.remove(resolution) && pending.callers.isEmpty()) resolving.remove(resolution.uri)
     }
 
     @Synchronized fun lookup(uri: String): Lookup {
         val current = resolving[uri] ?: return Lookup.Idle
+        if (current.callers.none { it.watchesTimeout }) return Lookup.Idle
         return if (elapsedMs() - current.startedAt < LX_RESOLUTION_GRACE_MS) Lookup.Pending else Lookup.TimedOut
     }
 
     @Synchronized fun plan(uri: String): LxRecoveryPlan = entries[uri]?.plan ?: LxRecoveryPlan.Initial
 
-    /** Old loaders cannot publish the URL or provenance of a superseded recovery. */
-    @Synchronized fun opened(uri: String, plan: LxRecoveryPlan, stream: LxOpenedStream?): Boolean {
-        if (plan != this.plan(uri)) return false
+    /** A loader from an earlier visit cannot publish even when both visits use the initial plan. */
+    @Synchronized fun opened(resolution: Resolution, stream: LxOpenedStream?): Boolean {
+        val uri = resolution.uri
+        val plan = resolution.plan
+        if (resolving[uri]?.callers?.contains(resolution) != true || plan != this.plan(uri)) return false
         if (stream == null && plan == LxRecoveryPlan.Initial) entries.remove(uri)
         else entries[uri] = Entry(plan, stream, opened = true)
         return true
@@ -83,5 +92,6 @@ internal class LxStreamRecovery(private val elapsedMs: () -> Long = { System.nan
 
     @Synchronized fun leave(uri: String) {
         entries.remove(uri)
+        resolving.remove(uri)
     }
 }
