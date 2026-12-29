@@ -10,21 +10,21 @@ class LxStreamRecoveryTest {
 
     @Test fun refreshesOnceBeforeSkippingTheScriptEvenIfItRotatesItsUrl() {
         val state = LxStreamRecovery()
-        assertTrue(state.opened(queueEntry, LxRecoveryPlan.Initial, jiexiang))
+        assertTrue(open(state, queueEntry, jiexiang))
         assertEquals(LxStreamRecovery.Decision.Retry, state.fail(queueEntry))
         val refresh = state.plan(queueEntry)
         assertTrue(refresh.allowsScript(jiexiang.scriptId))
         assertFalse(refresh.allowsUrl(jiexiang.url))
         assertTrue(refresh.allowsUrl(refreshed.url))
 
-        assertTrue(state.opened(queueEntry, refresh, refreshed))
+        assertTrue(open(state, queueEntry, refreshed))
         assertEquals(LxStreamRecovery.Decision.Retry, state.fail(queueEntry))
         val fallback = state.plan(queueEntry)
         assertFalse(fallback.allowsScript(jiexiang.scriptId))
         assertTrue(fallback.allowsScript("backup"))
         assertFalse(fallback.allowsUrl(refreshed.url))
         assertFalse(fallback.allowsUrl(jiexiang.url))
-        assertTrue(state.opened(queueEntry, fallback, LxOpenedStream("backup", "https://media.invalid/backup.wav")))
+        assertTrue(open(state, queueEntry, LxOpenedStream("backup", "https://media.invalid/backup.wav")))
         assertEquals(LxStreamRecovery.Decision.Exhausted, state.fail(queueEntry))
     }
 
@@ -33,30 +33,30 @@ class LxStreamRecoveryTest {
         val original = state.begin(queueEntry)
         assertEquals(LxStreamRecovery.Lookup.Pending, state.lookup(queueEntry))
         assertEquals(LxStreamRecovery.Decision.Unrelated, state.fail(queueEntry))
-        assertTrue(state.opened(queueEntry, original, jiexiang))
-        state.finish(queueEntry)
+        assertTrue(state.opened(original, jiexiang))
+        state.finish(original)
         assertEquals(LxStreamRecovery.Lookup.Idle, state.lookup(queueEntry))
 
         assertEquals(LxStreamRecovery.Decision.Retry, state.fail(queueEntry))
-        assertFalse(state.opened(queueEntry, original, jiexiang))
+        assertFalse(state.opened(original, jiexiang))
         assertEquals(LxStreamRecovery.Decision.Wait, state.fail(queueEntry))
-        assertTrue(state.opened(queueEntry, state.plan(queueEntry), refreshed))
+        assertTrue(open(state, queueEntry, refreshed))
     }
 
     @Test fun keepsDuplicateSongsAndDisappearingQueueEntriesIndependent() {
         val state = LxStreamRecovery()
         val duplicate = "melox://song/1?entryId=second"
-        state.opened(queueEntry, LxRecoveryPlan.Initial, jiexiang)
+        open(state, queueEntry, jiexiang)
         assertTrue(state.isLxLink(queueEntry))
         assertTrue(state.isLxLink(jiexiang.url))
         assertFalse(state.isLxLink(duplicate))
         state.fail(queueEntry)
         val pending = state.begin(queueEntry)
         assertEquals(LxRecoveryPlan.Initial, state.plan(duplicate))
-        state.opened(duplicate, LxRecoveryPlan.Initial, jiexiang)
+        open(state, duplicate, jiexiang)
         state.leave(queueEntry)
-        assertFalse(state.opened(queueEntry, pending, refreshed))
-        state.finish(queueEntry)
+        assertFalse(state.opened(pending, refreshed))
+        state.finish(pending)
         assertEquals(LxRecoveryPlan.Initial, state.plan(queueEntry))
         assertEquals(LxStreamRecovery.Decision.Retry, state.fail(duplicate))
     }
@@ -64,26 +64,63 @@ class LxStreamRecoveryTest {
     @Test fun overlappingLookupsDoNotExtendTheWatchdogDeadline() {
         var time = 0L
         val state = LxStreamRecovery { time }
-        state.begin(queueEntry)
+        val first = state.begin(queueEntry)
         time += LX_RESOLUTION_GRACE_MS - 1
-        state.begin(queueEntry)
+        val other = state.begin(queueEntry)
         assertEquals(LxStreamRecovery.Lookup.Pending, state.lookup(queueEntry))
         time++
         assertEquals(LxStreamRecovery.Lookup.TimedOut, state.lookup(queueEntry))
-        state.finish(queueEntry)
+        state.finish(first)
         assertEquals(LxStreamRecovery.Lookup.TimedOut, state.lookup(queueEntry))
-        state.finish(queueEntry)
+        state.finish(other)
         assertEquals(LxStreamRecovery.Lookup.Idle, state.lookup(queueEntry))
     }
 
     @Test fun preservesBudgetAfterSwitchingFromScriptToNativePlayback() {
         val state = LxStreamRecovery()
-        state.opened(queueEntry, LxRecoveryPlan.Initial, jiexiang)
+        open(state, queueEntry, jiexiang)
         state.fail(queueEntry)
-        state.opened(queueEntry, state.plan(queueEntry), null)
+        open(state, queueEntry, null)
         assertFalse(state.isLxLink(queueEntry))
         assertEquals(LxStreamRecovery.Decision.Retry, state.fail(queueEntry))
-        state.opened(queueEntry, state.plan(queueEntry), null)
+        open(state, queueEntry, null)
         assertEquals(LxStreamRecovery.Decision.Exhausted, state.fail(queueEntry))
+    }
+    @Test fun lateInitialLookupCannotPublishOrConsumeTheNextVisitDeadline() {
+        var time = 0L
+        val state = LxStreamRecovery { time }
+        val previous = state.begin(queueEntry)
+        time = LX_RESOLUTION_GRACE_MS - 1
+        state.leave(queueEntry)
+        val next = state.begin(queueEntry)
+        assertEquals(LxRecoveryPlan.Initial, next.plan)
+        assertFalse(state.opened(previous, jiexiang))
+        assertFalse(state.isLxLink(queueEntry))
+        state.finish(previous)
+        time++
+        assertEquals(LxStreamRecovery.Lookup.Pending, state.lookup(queueEntry))
+        assertTrue(state.opened(next, refreshed))
+        assertFalse(state.isLxLink(jiexiang.url))
+        assertTrue(state.isLxLink(refreshed.url))
+        state.finish(next)
+        assertEquals(LxStreamRecovery.Lookup.Idle, state.lookup(queueEntry))
+    }
+
+    @Test fun nonLxLookupLeavesGenericBufferingRecoveryAvailable() {
+        val state = LxStreamRecovery()
+        val pending = state.begin(queueEntry, watchTimeout = false)
+        assertEquals(LxStreamRecovery.Lookup.Idle, state.lookup(queueEntry))
+        assertTrue(state.opened(pending, null))
+        state.finish(pending)
+        assertEquals(LxStreamRecovery.Decision.Unrelated, state.fail(queueEntry))
+    }
+
+    private fun open(state: LxStreamRecovery, uri: String, stream: LxOpenedStream?): Boolean {
+        val resolution = state.begin(uri)
+        return try {
+            state.opened(resolution, stream)
+        } finally {
+            state.finish(resolution)
+        }
     }
 }
