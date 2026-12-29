@@ -16,7 +16,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.test.platform.app.InstrumentationRegistry
-import com.lladlam.melox.MainActivity
 import com.lladlam.melox.core.remoteconfig.MeloXRemoteConfigConsent
 import com.lladlam.melox.lan.MeloXCastAudioTap
 import com.lladlam.melox.ui.settings.MeloXSettingsPreferences
@@ -38,7 +37,7 @@ class ColdStartPlaybackDeviceTest {
     private val context = test.targetContext
     private val pcm = PcmProbe()
     private val power by lazy { checkNotNull(context.getSystemService(PowerManager::class.java)) }
-    private val activityIntent get() = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private val activityIntent get() = Intent(context, PlaybackQaActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     @Test fun measuresFirstPcmAndPlaybackAcrossVisibilityChanges() {
         check(context.packageName == "io.github.stdinin.melosnow.deviceqa")

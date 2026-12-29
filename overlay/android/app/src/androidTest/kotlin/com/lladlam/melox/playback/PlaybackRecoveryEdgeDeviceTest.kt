@@ -12,7 +12,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.test.platform.app.InstrumentationRegistry
-import com.lladlam.melox.MainActivity
 import com.lladlam.melox.core.audio.MusicQuality
 import com.lladlam.melox.core.music.provider.ThirdPartyMusicSourceConsentStore
 import com.lladlam.melox.core.network.MeloXHttpClient
@@ -148,7 +147,7 @@ class PlaybackRecoveryEdgeDeviceTest {
         }
         try {
             // Bring a real activity to the top before requesting audio focus on Android 15.
-            val activity = test.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val activity = test.startActivitySync(Intent(context, PlaybackQaActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             try {
                 await("foreground activity") { onMain { activity.hasWindowFocus() } }
                 await("validated network") { MeloXNetworkAvailability.isOnline(context) }
