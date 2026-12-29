@@ -1,0 +1,375 @@
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/PluginSourcePage.kt b/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/PluginSourcePage.kt
+index 3b850c1..6cd035d 100644
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/PluginSourcePage.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/provider/PluginSourcePage.kt
+@@ -155,7 +155,7 @@ private fun PluginLibrary(source: SourceId, provider: MusicProvider, generation:
+         Box(Modifier.weight(1f)) {
+             PluginCatalogBrowser(registry, source.value, "", generation, surface = surface, fixedSection = chosen,
+                 onOpenServices = { MeloXProviderServicesActivity.launch(context) }) { tracks, isPlaylist ->
+-                ProviderSearchSongResults(values = tracks, failures = emptyList(), showSource = true, locatePlaying = isPlaylist, onPlay = { index ->
++                ProviderSearchSongResults(values = tracks, showSource = true, locatePlaying = isPlaylist, onPlay = { index ->
+                     ProviderPlaybackCommands.playQueueAt(context, tracks, index, onFailure = { error = "播放失败" })
+                 })
+             }
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+index 129dcc1..8517fac 100644
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -405,7 +405,6 @@ fun SearchScreen(
+     val providerSongSearch = currentProvider as? SearchCapability
+     val providerCatalog = currentProvider as? CatalogSearchCapability
+     val providerHome = currentProvider as? HomeFeedCapability
+-    val unifiedService = remember(providerRegistry) { UnifiedMusicService(providerRegistry) }
+     val unifiedSearchRevision by MusicProviderSelectionStore.unifiedSearchChanges.collectAsState()
+     val (unifiedEnabled, unifiedSources) = remember(appContext, source, selectedPlugin, unifiedSearchRevision) {
+         MusicProviderSelectionStore.unifiedEnabled(appContext) to
+@@ -633,7 +632,6 @@ fun SearchScreen(
+     var providerAlbums by rememberRetainedPageState(source) { mutableStateOf<List<MusicAlbumSummary>>(emptyList()) }
+     var providerArtists by rememberRetainedPageState(source) { mutableStateOf<List<MusicArtistSummary>>(emptyList()) }
+     var providerRecommendations by rememberRetainedPageState(source) { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
+-    var unifiedFailures by remember(source, songRoute, songScope, scopeGeneration) { mutableStateOf<List<UnifiedMusicService.SearchFailure>>(emptyList()) }
+     var providerSearchPage by rememberRetainedPageState(source, kind, query, unifiedEnabled, unifiedSources, selectedPlugin, pluginGeneration) { mutableStateOf(1) }
+     var providerSearchHasMore by rememberRetainedPageState(source, kind, query, unifiedEnabled, songRoute, songScope, pluginGeneration, selectedPlugin) { mutableStateOf(false) }
+     var unifiedPagination by rememberRetainedPageState(source, kind, query, songRoute, songScope, scopeGeneration, searchTrigger, selectedPlugin) {
+@@ -662,6 +660,7 @@ fun SearchScreen(
+     var podcastDiscovery by rememberSaveable(source) { mutableStateOf(false) }
+     var loading by remember(source) { mutableStateOf(false) }
+     var error by remember(source) { mutableStateOf<String?>(null) }
++    val unifiedSearchUnavailable = stringResource(R.string.melosnow_search_unavailable)
+     var selectedActionSong by rememberRetainedPageState(source) { mutableStateOf<SearchSong?>(null) }
+     val launchRequest = MeloXSearchLaunchBus.request
+     var loadedSearch by rememberRetainedPageState(source) { mutableStateOf<List<Any?>?>(null) }
+@@ -750,7 +749,6 @@ fun SearchScreen(
+             providerPlaylists = emptyList()
+             providerAlbums = emptyList()
+             providerArtists = emptyList()
+-            unifiedFailures = emptyList()
+             media = emptyList()
+             error = null
+             loading = false
+@@ -761,7 +759,6 @@ fun SearchScreen(
+         if (kind == MeloXSearchKind.Songs) {
+             songs = emptyList()
+             providerSongs = emptyList()
+-            unifiedFailures = emptyList()
+         }
+         if (!skipSearchDebounce) delay(LX_SUBMIT_SEARCH_DEBOUNCE_MS)
+         skipSearchDebounce = false
+@@ -769,7 +766,6 @@ fun SearchScreen(
+         val linkedId = linkedSongId.takeIf { miguKeyword == null }
+         if (linkedId != null) {
+             providerSongs = emptyList()
+-            unifiedFailures = emptyList()
+             searchCatch("无法读取歌曲链接") { universal.songDetail(linkedId) }
+                 .onSuccess {
+                     songs = listOfNotNull(it)
+@@ -801,7 +797,6 @@ fun SearchScreen(
+                 if (miguKeyword != null) {
+                     songs = emptyList()
+                     providerSongs = emptyList()
+-                    unifiedFailures = emptyList()
+                     searchCatch("咪咕搜索失败") {
+                         lxUnifiedEngine.searchSongs(
+                             query = miguKeyword,
+@@ -813,9 +808,8 @@ fun SearchScreen(
+                     }.onSuccess {
+                         providerSongs = it.items.map { row -> row.track }
+                         lxUnifiedPagination = it.pagination
+-                        unifiedFailures = it.failures
+                         providerSearchHasMore = it.hasMore
+-                        if (it.allSourcesFailed) error = it.failures.firstOrNull()?.message ?: "咪咕搜索失败"
++                        if (it.allSourcesFailed) error = unifiedSearchUnavailable
+                     }.onFailure { error = it.message ?: "咪咕搜索失败" }
+                 } else if (songRoute == SubmittedSongSearchRoute.ExactWhitelist) {
+                     songs = emptyList()
+@@ -834,7 +828,6 @@ fun SearchScreen(
+                                             providerSearchHasMore = partial.hasMore
+                                             loading = false
+                                         }
+-                                        unifiedFailures = lxProgressiveSearchStatus(partial.failures, partial.pendingSources)
+                                     }
+                                 },
+                             )
+@@ -842,19 +835,16 @@ fun SearchScreen(
+                     }.onSuccess { result ->
+                         providerSongs = result.items.map { it.track }
+                         lxUnifiedPagination = result.pagination
+-                        unifiedFailures = result.failures
+                         providerSearchHasMore = result.hasMore
+                         if (result.allSourcesFailed) {
+-                            error = result.failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" }
++                            error = unifiedSearchUnavailable
+                         }
+                     }.onFailure { failure ->
+                         providerSongs = emptyList()
+-                        unifiedFailures = emptyList()
+                         error = failure.message ?: "搜索失败"
+                     }
+                 } else if (songRoute == SubmittedSongSearchRoute.NeteaseRows) {
+                     providerSongs = emptyList()
+-                    unifiedFailures = emptyList()
+                     searchCatch("搜索失败") {
+                         val page = songClient.searchSongPage(keyword, page = providerSearchPage, limit = 30)
+                         val rows = songClient.ensureArtwork(page.items.distinctBy { it.id }, authenticated = false)
+@@ -866,7 +856,6 @@ fun SearchScreen(
+                         .onFailure { error = it.message ?: "搜索失败" }
+                 } else {
+                     songs = emptyList()
+-                    unifiedFailures = emptyList()
+                     val capability = providerSongSearch
+                     if (capability == null) {
+                         providerSongs = emptyList()
+@@ -881,7 +870,7 @@ fun SearchScreen(
+             }
+
+             MeloXSearchKind.Playlists -> {
+-                songs = emptyList(); providerSongs = emptyList(); media = emptyList(); unifiedFailures = emptyList()
++                songs = emptyList(); providerSongs = emptyList(); media = emptyList()
+                 if (unifiedCatalog) {
+                     searchCatch("搜索失败") {
+                         withContext(Dispatchers.IO) {
+@@ -898,7 +887,6 @@ fun SearchScreen(
+                                             providerSearchHasMore = partial.hasMore
+                                             loading = false
+                                         }
+-                                        unifiedFailures = lxProgressiveSearchStatus(partial.failures, partial.pendingSources)
+                                     }
+                                 },
+                             )
+@@ -906,10 +894,9 @@ fun SearchScreen(
+                     }.onSuccess { result ->
+                         providerPlaylists = result.items.map { it.raw }
+                         lxUnifiedPagination = result.pagination
+-                        unifiedFailures = result.failures
+                         providerSearchHasMore = result.hasMore
+                         if (result.allSourcesFailed) {
+-                            error = result.failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" }
++                            error = unifiedSearchUnavailable
+                         }
+                     }.onFailure { error = it.message ?: "搜索失败" }
+                 } else if (source == MusicSource.Netease) {
+@@ -927,7 +914,7 @@ fun SearchScreen(
+             }
+
+             MeloXSearchKind.Albums -> {
+-                songs = emptyList(); providerSongs = emptyList(); media = emptyList(); unifiedFailures = emptyList()
++                songs = emptyList(); providerSongs = emptyList(); media = emptyList()
+                 if (unifiedCatalog) {
+                     searchCatch("搜索失败") {
+                         withContext(Dispatchers.IO) {
+@@ -944,7 +931,6 @@ fun SearchScreen(
+                                             providerSearchHasMore = partial.hasMore
+                                             loading = false
+                                         }
+-                                        unifiedFailures = lxProgressiveSearchStatus(partial.failures, partial.pendingSources)
+                                     }
+                                 },
+                             )
+@@ -952,10 +938,9 @@ fun SearchScreen(
+                     }.onSuccess { result ->
+                         providerAlbums = result.items.map { it.raw }
+                         lxUnifiedPagination = result.pagination
+-                        unifiedFailures = result.failures
+                         providerSearchHasMore = result.hasMore
+                         if (result.allSourcesFailed) {
+-                            error = result.failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" }
++                            error = unifiedSearchUnavailable
+                         }
+                     }.onFailure { error = it.message ?: "搜索失败" }
+                 } else if (source == MusicSource.Netease) {
+@@ -973,7 +958,7 @@ fun SearchScreen(
+             }
+
+             MeloXSearchKind.Artists -> {
+-                songs = emptyList(); providerSongs = emptyList(); media = emptyList(); unifiedFailures = emptyList()
++                songs = emptyList(); providerSongs = emptyList(); media = emptyList()
+                 if (unifiedCatalog) {
+                     searchCatch("搜索失败") {
+                         withContext(Dispatchers.IO) {
+@@ -990,7 +975,6 @@ fun SearchScreen(
+                                             providerSearchHasMore = partial.hasMore
+                                             loading = false
+                                         }
+-                                        unifiedFailures = lxProgressiveSearchStatus(partial.failures, partial.pendingSources)
+                                     }
+                                 },
+                             )
+@@ -998,10 +982,9 @@ fun SearchScreen(
+                     }.onSuccess { result ->
+                         providerArtists = result.items.map { it.raw }
+                         lxUnifiedPagination = result.pagination
+-                        unifiedFailures = result.failures
+                         providerSearchHasMore = result.hasMore
+                         if (result.allSourcesFailed) {
+-                            error = result.failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" }
++                            error = unifiedSearchUnavailable
+                         }
+                     }.onFailure { error = it.message ?: "搜索失败" }
+                 } else if (source == MusicSource.Netease) {
+@@ -1019,7 +1002,7 @@ fun SearchScreen(
+             }
+
+             else -> {
+-                providerSongs = emptyList(); unifiedFailures = emptyList()
++                providerSongs = emptyList()
+                 if (source != MusicSource.Netease) {
+                     media = emptyList()
+                     error = "${source.displayName} 不提供${kind.title}搜索"
+@@ -1271,7 +1254,6 @@ fun SearchScreen(
+                                 providerSearchPage = 1
+                                 providerSearchHasMore = false
+                                 lxUnifiedPagination = null
+-                                unifiedFailures = emptyList()
+                                 searchActive = false
+                                 keyboardController?.hide()
+                                 focusManager.clearFocus()
+@@ -1391,7 +1373,6 @@ fun SearchScreen(
+                             providerSearchPage = 1
+                             providerSearchHasMore = false
+                             lxUnifiedPagination = null
+-                            unifiedFailures = emptyList()
+                             searchActive = false
+                             keyboardController?.hide()
+                             focusManager.clearFocus()
+@@ -1477,7 +1458,6 @@ fun SearchScreen(
+                             providerPlaylists = emptyList()
+                             providerAlbums = emptyList()
+                             providerArtists = emptyList()
+-                            unifiedFailures = emptyList()
+                             providerSearchHasMore = false
+                             providerSearchPage--
+                             scope.launch { resultListState.scrollToItem(0) }
+@@ -1496,7 +1476,6 @@ fun SearchScreen(
+                             providerPlaylists = emptyList()
+                             providerAlbums = emptyList()
+                             providerArtists = emptyList()
+-                            unifiedFailures = emptyList()
+                             providerSearchHasMore = false
+                             providerSearchPage++
+                             scope.launch { resultListState.scrollToItem(0) }
+@@ -1640,7 +1619,6 @@ fun SearchScreen(
+                     // 分页移到结果列表末尾：原先固定在顶部会把标题/搜索框顶出可视区。
+                     footer = songPager,
+                     values = visibleProviderSongs,
+-                    failures = unifiedFailures,
+                     showSource = unifiedEnabled || miguKeyword != null,
+                     // 🔴 2026-12-18：加载中且无结果 → 显示缓存圆弧；空结果 → 下拉歌曲区重新搜索。
+                     loading = loading,
+@@ -1679,7 +1657,6 @@ fun SearchScreen(
+                     state = resultListState,
+                     header = searchHeader,
+                     footer = songPager,
+-                    failures = unifiedFailures,
+                     showSource = unifiedCatalog,
+                     values = providerPlaylists.map { ProviderSearchDestination.Playlist(it) },
+                     onOpen = { openDetail(SearchDetailDestination.Provider(it)) },
+@@ -1690,7 +1667,6 @@ fun SearchScreen(
+                     state = resultListState,
+                     header = searchHeader,
+                     footer = songPager,
+-                    failures = unifiedFailures,
+                     showSource = unifiedCatalog,
+                     values = providerAlbums.map { ProviderSearchDestination.Album(it) },
+                     onOpen = { openDetail(SearchDetailDestination.Provider(it)) },
+@@ -1701,7 +1677,6 @@ fun SearchScreen(
+                     state = resultListState,
+                     header = searchHeader,
+                     footer = songPager,
+-                    failures = unifiedFailures,
+                     showSource = unifiedCatalog,
+                     values = providerArtists.map { ProviderSearchDestination.Artist(it) },
+                     onOpen = { openDetail(SearchDetailDestination.Provider(it)) },
+@@ -1841,7 +1816,6 @@ fun SearchScreen(
+                                             providerSearchPage = 1
+                                             providerSearchHasMore = false
+                                             lxUnifiedPagination = null
+-                                            unifiedFailures = emptyList()
+                                             error = null
+                                             skipSearchDebounce = true
+                                         }
+@@ -2011,7 +1985,6 @@ private fun PluginSearchResults(
+         ProviderSearchSongResults(
+             state = state,
+             values = tracks,
+-            failures = emptyList(),
+             showSource = true,
+             locatePlaying = isPlaylist,
+             onPlay = { index -> ProviderPlaybackCommands.playQueueAt(context, tracks, index) },
+@@ -2333,7 +2306,6 @@ internal fun ProviderSearchSongResults(
+     /** 顶部固定条（搜索框 + 分类栏）占位：结果态列表整体下移，第一首不会被悬浮条压住。 */
+     topInset: Dp = 0.dp,
+     values: List<MusicTrack>,
+-    failures: List<UnifiedMusicService.SearchFailure>,
+     showSource: Boolean,
+     /** 本分类正在请求且尚无结果：显示圆弧，而不是一片空白（加载完再出内容）。 */
+     loading: Boolean = false,
+@@ -2369,24 +2341,13 @@ internal fun ProviderSearchSongResults(
+             stickyHeader(key = "locate-playing") {
+                 Surface {
+                     TextButton(onClick = {
+-                        scope.launch { state.scrollToItem(playingIndex + 1 + if (failures.isEmpty()) 0 else 1) }
++                        scope.launch { state.scrollToItem(playingIndex + 1 + if (header == null) 0 else 1) }
+                     }) { Text(stringResource(R.string.library_locate_playing)) }
+                 }
+             }
+         }
+         // 结果页的标题栏 + 搜索框：此前漏渲染，导致整页顶部空白/搜索框不可见。
+         header?.let { h -> item(key = "search_header") { h() } }
+-        if (failures.isNotEmpty()) {
+-            item {
+-                Text(
+-                    failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" },
+-                    modifier = Modifier.padding(vertical = 8.dp),
+-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = .46f),
+-                    fontSize = 12.sp,
+-                    lineHeight = 17.sp,
+-                )
+-            }
+-        }
+         if (values.isEmpty()) {
+             if (loading) {
+                 // 🔴 2026-12-18（用户：加载要有缓存过冲，而不是什么都没有直接跳变）：
+@@ -2449,7 +2410,6 @@ private fun ProviderSearchMediaResults(
+     state: LazyListState = rememberLazyListState(),
+     header: (@Composable () -> Unit)? = null,
+     footer: (@Composable () -> Unit)? = null,
+-    failures: List<UnifiedMusicService.SearchFailure> = emptyList(),
+     showSource: Boolean = false,
+     values: List<ProviderSearchDestination>,
+     onOpen: (ProviderSearchDestination) -> Unit,
+@@ -2460,17 +2420,6 @@ private fun ProviderSearchMediaResults(
+         // 空态也要保留 header（搜索框），否则搜索框在空结果时消失、相对位置又变了。
+         LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = MeloXBottomContentClearance)) {
+             header?.let { h -> item(key = "search_header") { h() } }
+-            if (failures.isNotEmpty()) {
+-                item(key = "search_failures") {
+-                    Text(
+-                        failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" },
+-                        modifier = Modifier.padding(vertical = 8.dp),
+-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = .46f),
+-                        fontSize = 12.sp,
+-                        lineHeight = 17.sp,
+-                    )
+-                }
+-            }
+             item { SearchEmpty(stringResource(R.string.search_no_results)) }
+             footer?.let { f -> item(key = "search_pager") { f() } }
+         }
+@@ -2483,17 +2432,6 @@ private fun ProviderSearchMediaResults(
+         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = MeloXBottomContentClearance),
+     ) {
+         header?.let { h -> item(key = "search_header") { h() } }
+-        if (failures.isNotEmpty()) {
+-            item(key = "search_failures") {
+-                Text(
+-                    failures.joinToString("；") { "${it.sourceId.displayName}：${it.message}" },
+-                    modifier = Modifier.padding(vertical = 8.dp),
+-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = .46f),
+-                    fontSize = 12.sp,
+-                    lineHeight = 17.sp,
+-                )
+-            }
+-        }
+         items(values, key = ProviderSearchDestination::key) { item ->
+             val artworkShape = if (item.kind == MeloXSearchKind.Artists) CircleShape else RoundedCornerShape(8.dp)
+             val subtitleText = buildList {

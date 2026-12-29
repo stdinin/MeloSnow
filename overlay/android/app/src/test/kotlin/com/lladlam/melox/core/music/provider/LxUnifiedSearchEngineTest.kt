@@ -200,6 +200,28 @@ class LxUnifiedSearchEngineTest {
     }
 
     @Test
+    fun emptyResponseFromOneSourceDoesNotBecomeAnAllSourceError() = runBlocking {
+        val wy = FakeCatalogProvider(
+            source = MusicSource.Netease,
+            songHandler = { _, _, _ -> throw IOException("network down") },
+        )
+        val tx = FakeCatalogProvider(
+            source = MusicSource.QQMusic,
+            songHandler = { _, page, size -> MusicPage(emptyList(), page, size, hasMore = false) },
+        )
+        val wySource = SourceId.fromBuiltIn(MusicSource.Netease)
+        val txSource = SourceId.fromBuiltIn(MusicSource.QQMusic)
+        val engine = LxUnifiedSearchEngine(MusicProviderRegistry(listOf(wy, tx)))
+
+        val result = engine.searchSongs("unmatched title", setOf(wySource, txSource))
+
+        assertTrue(result.items.isEmpty())
+        assertFalse(result.allSourcesFailed)
+        assertEquals(setOf(txSource), result.pages.keys)
+        assertEquals(wySource, result.failures.single().sourceId)
+    }
+
+    @Test
     fun allSourcesFailureReportsAllSourcesFailedAndPreservesPerSourceErrors() = runBlocking {
         val wy = FakeCatalogProvider(
             source = MusicSource.Netease,
