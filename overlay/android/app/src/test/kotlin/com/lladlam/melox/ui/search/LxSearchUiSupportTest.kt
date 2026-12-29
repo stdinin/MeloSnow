@@ -99,11 +99,5 @@ class LxSearchUiSupportTest {
         // Multi-platform mixed selector routes strictly to selected set
         val mixedTarget = lxLiveSearchTarget("晴天", MusicSource.Netease, unifiedEnabled = true, unifiedSources = setOf(wy, tx, mg))
         assertEquals(LxLiveSearchTarget("晴天", setOf(wy, tx, mg)), mixedTarget)
-
-        // Progressive status shows pending sources cleanly without hiding failures
-        val status = lxProgressiveSearchStatus(emptyList(), setOf(mg))
-        assertEquals(1, status.size)
-        assertEquals(mg, status.single().sourceId)
-        assertEquals("加载中…", status.single().message)
     }
 }

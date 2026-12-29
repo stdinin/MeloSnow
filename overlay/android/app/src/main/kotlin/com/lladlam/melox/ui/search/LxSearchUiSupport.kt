@@ -2,7 +2,6 @@ package com.lladlam.melox.ui.search
 
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.SourceId
-import com.lladlam.melox.core.music.provider.UnifiedMusicService
 import com.lladlam.melox.core.music.provider.lxPlatformCodeOf
 import com.lladlam.melox.core.network.LxMiguCatalog
 
@@ -115,21 +114,6 @@ internal fun lxLiveSearchTarget(
     val sources = lxLiveSearchSources(currentSource, unifiedEnabled, unifiedSources)
     if (sources.isEmpty()) return null
     return LxLiveSearchTarget(query = trimmed, sources = sources)
-}
-
-/**
- * Formats non-blocking progressive status rows for slower platforms still arriving while
- * fast platforms are already rendered, reusing the existing failure banner slot.
- */
-internal fun lxProgressiveSearchStatus(
-    failures: List<UnifiedMusicService.SearchFailure>,
-    pendingSources: Set<SourceId>,
-): List<UnifiedMusicService.SearchFailure> {
-    if (pendingSources.isEmpty()) return failures
-    val pendingRows = pendingSources.sortedBy { it.value }.map { source ->
-        UnifiedMusicService.SearchFailure(source, "加载中…")
-    }
-    return failures + pendingRows
 }
 
 /** Migu exposes public song lookup but not keyword-searchable catalog categories. */
