@@ -43,13 +43,16 @@ internal object ImportedCollections {
             guard()
             check(result.page == page)
             result.total?.let { count ->
+                checkImportedRowCount(count)
                 check(expected == null || expected == count)
                 expected = count
             }
             val before = rows.size
+            checkImportedRowCount(result.items.size.toLong())
             for (row in result.items) {
                 check(row.id.sourceId == source && row.name.isNotBlank())
                 rows[row.id] = row
+                checkImportedRowCount(rows.size.toLong())
             }
             if (!result.hasMore) {
                 check(expected == null || rows.size.toLong() == expected)
@@ -92,11 +95,7 @@ internal object ImportedCollections {
         if (incoming.rows.isEmpty()) return 0
         val path = File(dir(app), incoming.key)
         val dest = AtomicFile(path)
-        val hadSnapshot = dest.hasSnapshotFiles()
-        val previous = try { read(path) } catch (missing: java.io.FileNotFoundException) {
-            if (hadSnapshot || dest.hasSnapshotFiles()) throw missing
-            emptyList()
-        }
+        val previous = readCommittedSnapshotOrNull(path) { read(path) }.orEmpty()
         val source = incoming.rows.first().id.sourceId
         require((previous + incoming.rows).all { it.id.sourceId == source }) { "收藏快照标识冲突" }
         val updated = (previous + incoming.rows).distinctBy { it.id }
@@ -110,10 +109,14 @@ internal object ImportedCollections {
     @Synchronized fun save(app: Context, source: SourceId, owner: String, kind: String,
         rows: List<SavedCard>, guard: () -> Unit): Int {
         guard()
-        require(rows.all { it.id.sourceId == source })
+        checkImportedRowCount(rows.size.toLong())
+        require(rows.all { it.id.sourceId == source && it.name.isNotBlank() })
         val path = File(dir(app), key(source, owner, kind))
-        val previous = try { read(path) } catch (_: java.io.FileNotFoundException) { emptyList() }
+        val previous = readCommittedSnapshotOrNull(path) { read(path) }.orEmpty()
+        require(previous.all { it.id.sourceId == source }) { "收藏快照标识冲突" }
         val updated = merge(previous, rows)
+        checkImportedRowCount(updated.size.toLong())
+        guard()
         if (updated == previous) return rows.size
         val dest = AtomicFile(path)
         writeImportedLines(dest, { updated.asSequence().map(SavedCard::encode) }, guard)

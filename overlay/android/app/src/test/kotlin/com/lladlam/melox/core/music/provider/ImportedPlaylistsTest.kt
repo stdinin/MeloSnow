@@ -137,4 +137,32 @@ class ImportedPlaylistsTest {
         }
         Unit
     }
+    @Test fun importAcceptsRowLimitButRejectsOversizedProviderTotalsAndPages() = runBlocking {
+        val limit = LibraryTransfer.maxRows
+        val accepted = readImportPages(row, { true }) {
+            MusicPlaylistDetail(row, List(limit) { track }, total = limit.toLong(), hasMore = false)
+        }
+        assertEquals(limit, accepted.size)
+        var calls = 0
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                readImportPages(row, { true }) {
+                    calls++
+                    MusicPlaylistDetail(row, listOf(track), total = limit.toLong() + 1, hasMore = true)
+                }
+            }
+        }
+        assertEquals(1, calls)
+        calls = 0
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                readImportPages(row, { true }) { page ->
+                    calls++
+                    if (page == 1) MusicPlaylistDetail(row, List(limit) { track }, hasMore = true)
+                    else MusicPlaylistDetail(row, listOf(track.copy(id = id("overflow"))), hasMore = false)
+                }
+            }
+        }
+        assertEquals(2, calls)
+    }
 }

@@ -1,0 +1,128 @@
+name: Full Online Emulator QA
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/full-online-emulator-test]
+permissions:
+  contents: read
+jobs:
+  emulator-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            upstream/melox/android/gradle/libs.versions.toml
+            upstream/melox/android/app/build.gradle.kts
+            upstream/melox/android/gradle/wrapper/gradle-wrapper.properties
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Install Android SDK and Android 15 x86_64 emulator image
+        run: sdkmanager "platform-tools" "platforms;android-37.1" "build-tools;37.0.0" "ndk;29.0.14206865" "emulator" "system-images;android-35;google_apis;x86_64"
+      - name: Compile isolated deviceqa app and instrumentation APK
+        run: |
+          bash build.sh prepare
+          cd .work/prepare/android
+          bash gradlew :app:assembleDebug :app:assembleDebugAndroidTest \
+            --no-daemon --max-workers=2 \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -PmeloxEmulator=true \
+            -PmeloxDebugSamePackage=false \
+            -PmeloxDebugApplicationIdSuffix=.deviceqa \
+            -PmeloxTestInstrumentationRunner=androidx.test.runner.AndroidJUnitRunner
+      - name: Boot Android 15 emulator and run all 19 instrumentation tests + build-239 phone/tablet launch smoke
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n melosnow-qa -k "system-images;android-35;google_apis;x86_64" --device pixel_6 --force
+          ls -la "$ANDROID_AVD_HOME"
+          "$ANDROID_HOME/emulator/emulator" -avd melosnow-qa -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -memory 4096 > /tmp/emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" || true' EXIT
+          timeout 120 adb wait-for-device
+          timeout 180 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+
+          cd .work/prepare/android
+          shopt -s nullglob
+          app=(app/build/outputs/apk/debug/*x86_64*.apk)
+          tests=(app/build/outputs/apk/androidTest/debug/*.apk)
+          [[ ${#app[@]} == 1 && ${#tests[@]} == 1 ]]
+          aapt="$ANDROID_HOME/build-tools/37.0.0/aapt"
+          "$aapt" dump badging "${app[0]}" | sed -n '1p' | grep "name='io.github.stdinin.melosnow.deviceqa'"
+          adb install -r -t "${app[0]}"
+          adb install -r -t "${tests[0]}"
+
+          classes="com.lladlam.melox.core.network.LxSongSearchDeviceTest,com.lladlam.melox.core.music.provider.ImportedSnapshotDeviceTest,com.lladlam.melox.core.music.provider.LibrarySyncStateStoreDeviceTest,com.lladlam.melox.core.music.provider.LibraryTransferDeviceTest,com.lladlam.melox.core.provider.lxuser.LxHttpQueueInteropTest,com.lladlam.melox.core.provider.lxuser.LxNativeRuntimeInteropTest,com.lladlam.melox.core.provider.lxuser.LxSourceReplacementDeviceTest,com.lladlam.melox.playback.LxPlaybackDeviceTest"
+          adb shell am instrument -w -r -e class "$classes" \
+            io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/instrumentation.log
+          grep -Eq '^OK \(19 tests\)' /tmp/instrumentation.log
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|INSTRUMENTATION_STATUS_CODE: -[12]' /tmp/instrumentation.log; then exit 1; fi
+
+          echo "=== Downloading and verifying published build-239 universal APK ==="
+          mkdir -p /tmp/release-239
+          gh release download build-239 -R "${{ github.repository }}" -p "app-universal-debug.apk" -p "SHA256SUMS" -D /tmp/release-239
+          (cd /tmp/release-239 && grep 'app-universal-debug.apk' SHA256SUMS | sha256sum -c -)
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs /tmp/release-239/app-universal-debug.apk | grep -q "349dc380f25f8ef96bb6c98e98f31af2c3aa24d3390966a70f3540c488931c16"
+          adb install -r -t /tmp/release-239/app-universal-debug.apk
+
+          echo "=== Phase A: Phone portrait cold launch (1080x2400) ==="
+          adb shell wm size 1080x2400
+          adb shell wm density 440
+          adb logcat -c
+          adb shell am start -W -n io.github.stdinin.melosnow.dev/com.lladlam.melox.MainActivity | tee /tmp/phone-launch.log
+          sleep 10
+          pid_phone=$(adb shell pidof io.github.stdinin.melosnow.dev | tr -d '\r')
+          echo "PHONE_PID=$pid_phone"
+          test -n "$pid_phone"
+          adb logcat -d > /tmp/phone-logcat.txt
+          if grep -E "FATAL EXCEPTION|ANR in io\.github\.stdinin\.melosnow\.dev" /tmp/phone-logcat.txt; then
+            echo "Crash/ANR detected in phone launch!" >&2
+            exit 1
+          fi
+
+          echo "=== Phase B: Tablet landscape cold launch (Redmi Pad Pro 2560x1600) ==="
+          adb shell am force-stop io.github.stdinin.melosnow.dev
+          adb shell wm size 2560x1600
+          adb shell wm density 240
+          adb logcat -c
+          adb shell am start -W -n io.github.stdinin.melosnow.dev/com.lladlam.melox.MainActivity | tee /tmp/tablet-launch.log
+          sleep 10
+          pid_tablet=$(adb shell pidof io.github.stdinin.melosnow.dev | tr -d '\r')
+          echo "TABLET_PID=$pid_tablet"
+          test -n "$pid_tablet"
+          adb logcat -d > /tmp/tablet-logcat.txt
+          if grep -E "FATAL EXCEPTION|ANR in io\.github\.stdinin\.melosnow\.dev" /tmp/tablet-logcat.txt; then
+            echo "Crash/ANR detected in tablet launch!" >&2
+            exit 1
+          fi
+
+          echo "ALL 19 INSTRUMENTATION TESTS + BUILD-239 PHONE & TABLET LAUNCH CHECKS PASSED!"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-online-emulator-qa-logs
+          path: |
+            /tmp/instrumentation.log
+            /tmp/phone-launch.log
+            /tmp/tablet-launch.log
+            /tmp/phone-logcat.txt
+            /tmp/tablet-logcat.txt
+            /tmp/emulator.log

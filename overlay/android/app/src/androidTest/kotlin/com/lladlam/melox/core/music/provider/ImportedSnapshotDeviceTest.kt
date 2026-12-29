@@ -23,6 +23,10 @@ class ImportedSnapshotDeviceTest {
             assertEquals(listOf("old", "重复", "重复"), AtomicFile(path).openRead().bufferedReader().use { it.readLines() })
             writeImportedLines(file, { sequenceOf("new") })
             assertEquals(listOf("new"), AtomicFile(path).openRead().bufferedReader().use { it.readLines() })
+            File(path.path + ".bak").writeText("legacy backup")
+            File(path.path + ".new").writeText("uncommitted")
+            deleteImportedSnapshot(file, "delete failed")
+            assertFalse(file.hasSnapshotFiles())
         } finally {
             file.delete()
         }

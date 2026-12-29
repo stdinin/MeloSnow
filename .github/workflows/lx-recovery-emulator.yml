@@ -1,0 +1,61 @@
+name: LX recovery emulator check
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/lx-auto-source-recovery-emulator]
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            upstream/melox/android/gradle/libs.versions.toml
+            upstream/melox/android/app/build.gradle.kts
+            upstream/melox/android/gradle/wrapper/gradle-wrapper.properties
+      - uses: android-actions/setup-android@v3
+      - name: Install the Android SDK and isolated test device
+        run: sdkmanager "platform-tools" "platforms;android-37.1" "build-tools;37.0.0" "ndk;29.0.14206865" "emulator" "system-images;android-35;google_apis;x86_64"
+      - name: Compile the QA application and instrumentation
+        run: |
+          bash build.sh prepare
+          cd .work/prepare/android
+          bash gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --max-workers=2             "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"             -PmeloxEmulator=true -PmeloxDebugSamePackage=false -PmeloxDebugApplicationIdSuffix=.deviceqa             -PmeloxTestInstrumentationRunner=androidx.test.runner.AndroidJUnitRunner
+      - name: Run the offline playback recovery test
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          echo no | avdmanager create avd -n lx-recovery -k "system-images;android-35;google_apis;x86_64" --force
+          "$ANDROID_HOME/emulator/emulator" -avd lx-recovery -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect > /tmp/lx-emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" || true' EXIT
+          timeout 120 adb wait-for-device
+          timeout 180 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
+          cd .work/prepare/android
+          shopt -s nullglob
+          app=(app/build/outputs/apk/debug/*x86_64*.apk)
+          tests=(app/build/outputs/apk/androidTest/debug/*.apk)
+          [[ ${#app[@]} == 1 && ${#tests[@]} == 1 ]]
+          aapt="$ANDROID_HOME/build-tools/37.0.0/aapt"
+          "$aapt" dump badging "${app[0]}" | sed -n '1p' | grep "name='io.github.stdinin.melosnow.deviceqa'"
+          adb install -t "${app[0]}"
+          adb install -t "${tests[0]}"
+          adb shell am instrument -w -r             -e class 'com.lladlam.melox.playback.LxPlaybackDeviceTest#media3RestartsAtTheSamePositionWithAnotherLxScriptAfterTwoExpiredLinks'             io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/lx-instrumentation.log
+          grep -Eq '^OK \(1 test\)' /tmp/lx-instrumentation.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lx-recovery-emulator
+          path: |
+            /tmp/lx-emulator.log
+            /tmp/lx-instrumentation.log

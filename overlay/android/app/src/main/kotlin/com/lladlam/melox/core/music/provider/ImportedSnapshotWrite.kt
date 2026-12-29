@@ -4,6 +4,7 @@ import android.util.AtomicFile
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.File
+import java.io.FileNotFoundException
 
 /** Verify exact committed rows, including order and the absence of stale trailing rows. */
 internal fun confirmImportedLines(reader: BufferedReader, expected: Sequence<String>) {
@@ -39,6 +40,34 @@ internal fun writeImportedLines(file: AtomicFile, lines: () -> Sequence<String>,
 /** An inaccessible existing AtomicFile is different from a missing snapshot. */
 internal fun AtomicFile.hasSnapshotFiles(): Boolean = baseFile.exists() ||
     File(baseFile.path + ".bak").exists() || File(baseFile.path + ".new").exists()
+
+/**
+ * A stranded .new is an uncommitted first write, not an existing snapshot.
+ * In contrast, a base or legacy .bak that cannot be opened must never be
+ * mistaken for an absent snapshot and silently replaced.
+ */
+internal fun <T> readCommittedSnapshotOrNull(base: File, read: () -> T): T? {
+    fun committedExists() = base.exists() || File(base.path + ".bak").exists()
+    val existed = committedExists()
+    return try {
+        read()
+    } catch (missing: FileNotFoundException) {
+        if (existed || committedExists()) throw missing
+        null
+    }
+}
+
+internal fun deleteImportedSnapshot(file: AtomicFile, message: String) {
+    file.delete()
+    check(!file.hasSnapshotFiles()) { message }
+}
+
+// Local edits and transfer decoding already use the same per-snapshot budget.
+internal fun checkImportedRowCount(count: Long) {
+    check(count in 0..LibraryTransfer.maxRows.toLong()) {
+        "本机导入条目数量超出上限（${LibraryTransfer.maxRows}）或无效"
+    }
+}
 
 internal data class SnapshotEntry(val file: File, val lastModified: Long)
 

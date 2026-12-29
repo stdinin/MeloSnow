@@ -1,6 +1,7 @@
 name: Android
 on:
   push:
+    branches-ignore: ['qa/build-239-device-verification']
     paths-ignore: ['docs/**', '**.md']
   pull_request:
     paths-ignore: ['docs/**', '**.md']

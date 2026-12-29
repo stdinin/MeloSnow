@@ -68,4 +68,40 @@ class ImportedCollectionsTest {
         }
         assertEquals(1, checks)
     }
+    @Test fun rejectsInvalidOrOversizedCollectionTotalsBeforeRequestingAnotherPage() {
+        for (invalid in listOf(-1L, LibraryTransfer.maxRows.toLong() + 1L)) {
+            var calls = 0
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking {
+                    store.collect(source, {}) { page ->
+                        calls++
+                        MusicPage(listOf(row), page, 1, total = invalid, hasMore = true)
+                    }
+                }
+            }
+            assertEquals(1, calls)
+        }
+    }
+
+    @Test fun collectionLimitCountsUniqueCardsAcrossPages() = runBlocking {
+        val limit = LibraryTransfer.maxRows
+        val firstPage = List(limit) { index ->
+            row.copy(id = MusicResourceId(source, "album-$index"))
+        }
+        val accepted = store.collect(source, {}) { page ->
+            MusicPage(firstPage, page, limit, total = limit.toLong(), hasMore = false)
+        }
+        assertEquals(limit, accepted.size)
+        var calls = 0
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                store.collect(source, {}) { page ->
+                    calls++
+                    if (page == 1) MusicPage(firstPage, page, limit, hasMore = true)
+                    else MusicPage(listOf(row), page, limit, hasMore = false)
+                }
+            }
+        }
+        assertEquals(2, calls)
+    }
 }

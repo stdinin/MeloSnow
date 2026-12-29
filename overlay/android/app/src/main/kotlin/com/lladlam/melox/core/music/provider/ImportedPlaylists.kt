@@ -55,9 +55,7 @@ internal object ImportedPlaylists {
     fun checkpoint(app: Context, source: SourceId, account: String, keys: List<String>) {
         val dest = batch(app, source, account)
         if (keys.isEmpty()) {
-            dest.delete()
-            check(!dest.baseFile.exists() && !File(dest.baseFile.path + ".new").exists() &&
-                !File(dest.baseFile.path + ".bak").exists()) { "未能清除导入进度" }
+            deleteImportedSnapshot(dest, "未能清除导入进度")
             return
         }
         writeImportedLines(dest, { keys.asSequence() })
@@ -92,8 +90,7 @@ internal object ImportedPlaylists {
         require(owns(row))
         check(revision == expectedRevision) { "歌单已更新，请重新选择" }
         val target = file(app, row.id.value)
-        target.delete()
-        check(!target.baseFile.exists()) { "未能移除本机副本" }
+        deleteImportedSnapshot(target, "未能移除本机副本")
         revisionState.intValue++
     }
 
@@ -150,12 +147,8 @@ internal object ImportedPlaylists {
     fun restoreTransfer(app: Context, incoming: TransferPlaylist): Boolean {
         require(LibraryTransfer.playlistKey(incoming.key))
         val dest = file(app, incoming.key)
-        val hadSnapshot = dest.hasSnapshotFiles()
-        val old = try {
+        val old = readCommittedSnapshotOrNull(dest.baseFile) {
             readTransferPlaylist(dest, incoming.key, LibraryTransfer.maxRows)
-        } catch (missing: java.io.FileNotFoundException) {
-            if (hadSnapshot || dest.hasSnapshotFiles()) throw missing
-            null
         }
         // A key may be imported without a local account login, but it is never a write grant.
         // Reject an inconsistent key instead of replacing another source's existing list.
@@ -175,12 +168,13 @@ internal object ImportedPlaylists {
     fun save(app: Context, account: String, row: MusicPlaylistSummary, tracks: List<MusicTrack>, checkCurrent: () -> Unit) {
         checkCurrent()
         val dest = file(app, key(account, row.id))
-        val same = try {
-            dest.openRead().bufferedReader().use { unchanged(it, row, tracks) }
-        } catch (_: java.io.FileNotFoundException) { false }
-        checkCurrent()
-        if (same) return
+        checkImportedRowCount(tracks.size.toLong())
         check(tracks.all { it.id.sourceId == row.id.sourceId && it.title.isNotBlank() })
+        val same = readCommittedSnapshotOrNull(dest.baseFile) {
+            dest.openRead().bufferedReader().use { unchanged(it, row, tracks) }
+        }
+        checkCurrent()
+        if (same == true) return
         writeImportedLines(dest, {
             sequenceOf(header(row, tracks.size).toString()) + tracks.asSequence().map(::encodeTrack)
         }, checkCurrent)
@@ -281,9 +275,11 @@ internal suspend fun readImportPages(row: MusicPlaylistSummary, current: () -> B
         currentCoroutineContext().ensureActive()
         check(current() && part.summary.id == row.id)
         part.total?.let { count ->
-            check(count >= 0 && (total == null || total == count)) { "歌单曲目数量不一致，请重试" }
+            checkImportedRowCount(count)
+            check(total == null || total == count) { "歌单曲目数量不一致，请重试" }
             total = count
         }
+        checkImportedRowCount(tracks.size.toLong() + part.tracks.size)
         val ids = part.tracks.map { it.id }
         check(ids.all { it.sourceId == row.id.sourceId })
         check(ids.isEmpty() || seen.add(ids)) { "歌单分页重复，请重试" }

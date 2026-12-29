@@ -43,4 +43,33 @@ class ImportedSnapshotWriteTest {
             dir.deleteRecursively()
         }
     }
+    @Test fun orphanNewAllowsRetryButUnreadableCommittedSnapshotIsNeverOverwritten() {
+        val dir = kotlin.io.path.createTempDirectory("melosnow-snapshot-retry-").toFile()
+        try {
+            val base = java.io.File(dir, "snapshot")
+            val pending = java.io.File(dir, "snapshot.new")
+            val backup = java.io.File(dir, "snapshot.bak")
+            val missing = { throw java.io.FileNotFoundException("fixture") }
+            assertNull(readCommittedSnapshotOrNull<String>(base, missing))
+            pending.writeText("uncommitted")
+            assertNull(readCommittedSnapshotOrNull<String>(base, missing))
+            assertEquals("uncommitted", pending.readText())
+            backup.writeText("committed backup")
+            assertThrows(java.io.FileNotFoundException::class.java) {
+                readCommittedSnapshotOrNull<String>(base, missing)
+            }
+            assertEquals("committed backup", backup.readText())
+            assertTrue(backup.delete())
+            base.writeText("committed base")
+            assertThrows(java.io.FileNotFoundException::class.java) {
+                readCommittedSnapshotOrNull<String>(base, missing)
+            }
+            assertEquals("committed base", readCommittedSnapshotOrNull(base) { base.readText() })
+            assertThrows(IOException::class.java) {
+                readCommittedSnapshotOrNull<String>(base) { throw IOException("read failed") }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
