@@ -6,6 +6,14 @@ on:
         description: Run the HTTP, LX fallback, lyrics and screen-off playback checks
         type: boolean
         default: false
+      playback_followup:
+        description: Run repeated cold starts and stream recovery edge cases
+        type: boolean
+        default: false
+      preview_arm64:
+        description: Build an isolated ARM64 debug APK as a downloadable artifact
+        type: boolean
+        default: false
   push:
     branches: [qa/lx-auto-source-recovery-emulator]
 permissions:
@@ -38,11 +46,16 @@ jobs:
         run: |
           bash build.sh prepare
           cd .work/prepare/android
-          bash gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --max-workers=2             "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"             -PmeloxEmulator=true -PmeloxDebugSamePackage=false -PmeloxDebugApplicationIdSuffix=.deviceqa             -PmeloxTestInstrumentationRunner=androidx.test.runner.AndroidJUnitRunner
+          bash gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --max-workers=2 \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -PmeloxEmulator=true -PmeloxDebugSamePackage=false -PmeloxDebugApplicationIdSuffix=.deviceqa \
+            -PmeloxTestInstrumentationRunner=androidx.test.runner.AndroidJUnitRunner
       - name: Run playback recovery on the Android emulator
         env:
           RUN_PLAYBACK_STABILITY: ${{ inputs.playback_stability }}
+          RUN_PLAYBACK_FOLLOWUP: ${{ inputs.playback_followup }}
         run: |
+          set -euo pipefail
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
           export ANDROID_AVD_HOME="$RUNNER_TEMP/lx-recovery-avd"
@@ -52,41 +65,121 @@ jobs:
           adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd lx-recovery -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader -feature -Vulkan > /tmp/lx-emulator.log 2>&1 &
           emulator_pid=$!
-          trap 'kill "$emulator_pid" || true' EXIT
+          fixture_pid=''
+          logcat_pid=''
+          trap 'for pid in "$fixture_pid" "$logcat_pid" "$emulator_pid"; do if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi; done' EXIT
           timeout 120 adb wait-for-device
           timeout 180 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
-          adb logcat -v threadtime -s PlaybackStabilityQA MeloXPlayback AndroidRuntime > /tmp/lx-playback-guest.log 2>&1 &
+          adb logcat -v threadtime -s PlaybackStabilityQA ColdStartPlaybackQA PlaybackRecoveryEdgeQA MeloXPlayback AudioFocus MediaFocusControl AndroidRuntime > /tmp/lx-playback-guest.log 2>&1 &
+          logcat_pid=$!
           cd .work/prepare/android
           shopt -s nullglob
           app=(app/build/outputs/apk/debug/*x86_64*.apk)
           tests=(app/build/outputs/apk/androidTest/debug/*.apk)
           [[ ${#app[@]} == 1 && ${#tests[@]} == 1 ]]
+          qa_package=io.github.stdinin.melosnow.deviceqa
+          runner="$qa_package.test/androidx.test.runner.AndroidJUnitRunner"
           aapt="$ANDROID_HOME/build-tools/37.0.0/aapt"
-          "$aapt" dump badging "${app[0]}" | sed -n '1p' | grep "name='io.github.stdinin.melosnow.deviceqa'"
+          "$aapt" dump badging "${app[0]}" | sed -n '1p' | grep -F "name='$qa_package'"
+          "$aapt" dump badging "${tests[0]}" | sed -n '1p' | grep -F "name='$qa_package.test'"
           adb install -t "${app[0]}"
           adb install -t "${tests[0]}"
-          adb shell am instrument -w -r             -e class 'com.lladlam.melox.playback.LxPlaybackDeviceTest#media3RestartsAtTheSamePositionWithAnotherLxScriptAfterTwoExpiredLinks'             io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/lx-instrumentation.log
-          grep -Eq '^OK \(1 test\)' /tmp/lx-instrumentation.log
-          if [[ $RUN_PLAYBACK_STABILITY == true ]]; then
-            adb shell pm path io.github.stdinin.melosnow.deviceqa.test | grep -q '^package:'
-            adb shell pm clear io.github.stdinin.melosnow.deviceqa | grep -Fx Success
+
+          results=/tmp/lx-playback-results.tsv
+          printf 'scenario\toutcome\n' > "$results"
+          record() { printf '%s\t%s\n' "$1" "$2" >> "$results"; }
+          run_instrumentation() {
+            local limit=$1 expected=$2 log=$3 test_class=$4
+            shift 4
+            timeout "$limit" adb shell am instrument -w -r -e class "$test_class" "$@" "$runner" \
+              | tee "$log" && grep -Eq "^OK \\($expected\\)[[:space:]]*$" "$log"
+          }
+          reset_profile() {
+            adb shell pm path "$qa_package.test" | grep '^package:' \
+              && adb shell pm clear "$qa_package" | grep -Fx Success \
+              && adb shell pm grant "$qa_package" android.permission.POST_NOTIFICATIONS
+          }
+          capture_audio_state() {
+            timeout 10 adb shell dumpsys audio >> /tmp/lx-audio-state.txt || true
+          }
+
+          failed=0
+          playback_tests=com.lladlam.melox.playback
+          if run_instrumentation 120 '1 test' /tmp/lx-instrumentation.log \
+              "$playback_tests.LxPlaybackDeviceTest#media3RestartsAtTheSamePositionWithAnotherLxScriptAfterTwoExpiredLinks"; then
+            record legacy-recovery pass
+          else
+            record legacy-recovery fail
+            failed=1
+          fi
+
+          fixture_ready=false
+          if [[ $RUN_PLAYBACK_STABILITY == true || $RUN_PLAYBACK_FOLLOWUP == true ]]; then
             fixture_port=18796
             python3 "$GITHUB_WORKSPACE/tools/qa/playback-http-fixture.py" --port "$fixture_port" > /tmp/lx-playback-http.log 2>&1 &
             fixture_pid=$!
-            trap 'kill "$fixture_pid" "$emulator_pid" || true' EXIT
-            curl -fsS --retry 8 --retry-delay 1 --retry-connrefused --range 0-43 "http://127.0.0.1:$fixture_port/soak.wav" -o /dev/null
-            adb reverse "tcp:$fixture_port" "tcp:$fixture_port"
-            adb shell pm grant io.github.stdinin.melosnow.deviceqa android.permission.POST_NOTIFICATIONS
-            timeout 380 adb shell am instrument -w -r \
-              -e class com.lladlam.melox.playback.PlaybackStabilityDeviceTest \
-              -e playbackFixturePort "$fixture_port" \
-              io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/lx-playback-stability.log
-            grep -Eq '^OK \(1 test\)' /tmp/lx-playback-stability.log
-            grep -Eq '^path=/stall\.wav attempt=[0-9]+ range=[1-9][0-9]*' /tmp/lx-playback-http.log
-            grep -Eq '^path=/expired-1\.wav attempt=1 range=' /tmp/lx-playback-http.log
-            grep -Eq '^path=/expired-2\.wav attempt=1 range=' /tmp/lx-playback-http.log
-            grep -Eq '^path=/backup\.wav attempt=1 range=' /tmp/lx-playback-http.log
+            if curl -fsS --retry 8 --retry-delay 1 --retry-connrefused --range 0-43 \
+                "http://127.0.0.1:$fixture_port/soak.wav" -o /dev/null \
+                && adb reverse "tcp:$fixture_port" "tcp:$fixture_port"; then
+              fixture_ready=true
+            fi
           fi
+          if [[ $RUN_PLAYBACK_STABILITY == true ]]; then
+            if [[ $fixture_ready == true ]] && reset_profile \
+                && run_instrumentation 380 '1 test' /tmp/lx-playback-stability.log \
+                  "$playback_tests.PlaybackStabilityDeviceTest" -e playbackFixturePort "$fixture_port" \
+                && grep -Eq '^path=/stall\.wav attempt=[0-9]+ range=[1-9][0-9]*' /tmp/lx-playback-http.log \
+                && grep -Eq '^path=/expired-1\.wav attempt=1 range=' /tmp/lx-playback-http.log \
+                && grep -Eq '^path=/expired-2\.wav attempt=1 range=' /tmp/lx-playback-http.log \
+                && grep -Eq '^path=/backup\.wav attempt=1 range=' /tmp/lx-playback-http.log; then
+              record playback-stability pass
+            else
+              record playback-stability fail
+              failed=1
+            fi
+          fi
+          if [[ $RUN_PLAYBACK_FOLLOWUP == true ]]; then
+            # Keep the phone-width layout and reduce the emulator framebuffer.
+            if adb shell wm size 720x1600 && adb shell wm density 294; then
+              for scenario in foreground return wake coexist background; do
+                attempts=2
+                if [[ $scenario == coexist || $scenario == background ]]; then attempts=1; fi
+                for ((trial=1; trial<=attempts; trial++)); do
+                  label="cold-start-$scenario-$trial"
+                  if reset_profile \
+                      && run_instrumentation 75 '1 test' "/tmp/lx-$label.log" \
+                        "$playback_tests.ColdStartPlaybackDeviceTest" -e playbackColdStartScenario "$scenario"; then
+                    if [[ $scenario == background ]]; then
+                      record "$label" diagnostic
+                    else
+                      record "$label" pass
+                    fi
+                  else
+                    record "$label" fail
+                    capture_audio_state
+                    if [[ $scenario != background ]]; then failed=1; fi
+                  fi
+                done
+              done
+            else
+              record cold-start-setup fail
+              failed=1
+            fi
+            if [[ $fixture_ready == true ]] && reset_profile && adb shell input keyevent KEYCODE_WAKEUP \
+                && run_instrumentation 150 '3 tests' /tmp/lx-recovery-edge.log \
+                  "$playback_tests.PlaybackRecoveryEdgeDeviceTest" -e playbackFixturePort "$fixture_port"; then
+              record recovery-edge pass
+            else
+              record recovery-edge fail
+              capture_audio_state
+              failed=1
+            fi
+          fi
+          {
+            printf '### Playback emulator results\n\n| Scenario | Outcome |\n| --- | --- |\n'
+            tail -n +2 "$results" | tr '\t' '|' | sed 's/^/| /; s/$/ |/'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -97,3 +190,59 @@ jobs:
             /tmp/lx-playback-stability.log
             /tmp/lx-playback-http.log
             /tmp/lx-playback-guest.log
+            /tmp/lx-playback-results.tsv
+            /tmp/lx-cold-start-*.log
+            /tmp/lx-recovery-edge.log
+            /tmp/lx-audio-state.txt
+  preview-arm64:
+    if: github.event_name == 'workflow_dispatch' && inputs.preview_arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            upstream/melox/android/gradle/libs.versions.toml
+            upstream/melox/android/app/build.gradle.kts
+            upstream/melox/android/gradle/wrapper/gradle-wrapper.properties
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: Install Android build tools
+        run: sdkmanager "platforms;android-37.1" "build-tools;37.0.0" "ndk;29.0.14206865"
+      - name: Build the isolated QA APK
+        run: |
+          bash build.sh prepare
+          cd .work/prepare/android
+          bash gradlew :app:assembleDebug --no-daemon --max-workers=2 \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -PmeloxBuildRev="$GITHUB_RUN_NUMBER" -PmeloxUniversalApk=false \
+            -PmeloxDebugSamePackage=false -PmeloxDebugApplicationIdSuffix=.deviceqa
+      - name: Verify APK package, signature, ABI and checksum
+        env:
+          MELOSNOW_EXPECTED_APPLICATION_ID: io.github.stdinin.melosnow.deviceqa
+          MELOSNOW_PUBLISH_FILTER: arm64-v8a
+        run: |
+          set -euo pipefail
+          build_tools="$ANDROID_HOME/build-tools/37.0.0"
+          outputs=.work/prepare/android/app/build/outputs/apk
+          bash tools/publish-debug-apks.sh "$outputs/debug" "$build_tools"
+          cd "$outputs/published"
+          shopt -s nullglob
+          preview=(*arm64-v8a*.apk)
+          [[ ${#preview[@]} == 1 ]]
+          "$build_tools/aapt" dump badging "${preview[0]}" | grep -E "^native-code: 'arm64-v8a'[[:space:]]*$"
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: melosnow-deviceqa-arm64
+          path: .work/prepare/android/app/build/outputs/apk/published/
+          if-no-files-found: error
