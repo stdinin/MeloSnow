@@ -52,9 +52,9 @@ jobs:
           adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd lx-recovery -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader -feature -Vulkan > /tmp/lx-emulator.log 2>&1 &
           emulator_pid=$!
+          trap 'kill "$emulator_pid" || true' EXIT
           timeout 120 adb wait-for-device
           timeout 180 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
-          trap 'kill "$emulator_pid" || true' EXIT
           adb logcat -v threadtime -s PlaybackStabilityQA MeloXPlayback AndroidRuntime > /tmp/lx-playback-guest.log 2>&1 &
           cd .work/prepare/android
           shopt -s nullglob
@@ -68,6 +68,8 @@ jobs:
           adb shell am instrument -w -r             -e class 'com.lladlam.melox.playback.LxPlaybackDeviceTest#media3RestartsAtTheSamePositionWithAnotherLxScriptAfterTwoExpiredLinks'             io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/lx-instrumentation.log
           grep -Eq '^OK \(1 test\)' /tmp/lx-instrumentation.log
           if [[ $RUN_PLAYBACK_STABILITY == true ]]; then
+            adb shell pm path io.github.stdinin.melosnow.deviceqa.test | grep -q '^package:'
+            adb shell pm clear io.github.stdinin.melosnow.deviceqa | grep -Fx Success
             fixture_port=18796
             python3 "$GITHUB_WORKSPACE/tools/qa/playback-http-fixture.py" --port "$fixture_port" > /tmp/lx-playback-http.log 2>&1 &
             fixture_pid=$!
@@ -81,7 +83,8 @@ jobs:
               io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/lx-playback-stability.log
             grep -Eq '^OK \(1 test\)' /tmp/lx-playback-stability.log
             grep -Eq '^path=/stall.wav attempt=2 range=[1-9][0-9]*' /tmp/lx-playback-http.log
-            grep -Eq '^path=/expired.wav attempt=2 range=' /tmp/lx-playback-http.log
+            grep -Eq '^path=/expired-1.wav attempt=1 range=' /tmp/lx-playback-http.log
+            grep -Eq '^path=/expired-2.wav attempt=1 range=' /tmp/lx-playback-http.log
             grep -Eq '^path=/backup.wav attempt=1 range=' /tmp/lx-playback-http.log
           fi
       - uses: actions/upload-artifact@v4

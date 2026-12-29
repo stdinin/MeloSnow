@@ -82,7 +82,7 @@ class PlaybackStabilityDeviceTest {
             Log.i(TAG, "PASS real HTTP buffering, lyric clock, reopened audio and preserved queue; stalledMs=$stalled")
 
             ThirdPartyMusicSourceConsentStore.accept(context)
-            sources += install("QA expired", "{ url: '$origin/expired.wav' }")
+            sources += install("QA expired", "{ url: '$origin/expired-' + ++requests + '.wav' }")
             sources += install("QA backup", "{ url: '$origin/backup.wav', headers: {'X-MeloSnow-QA': 'backup'} }")
             val syntheticId = Long.MAX_VALUE
             val lxItem = item("lx-fixture", NeteasePlaybackResolver.uriForSong(
@@ -161,6 +161,7 @@ class PlaybackStabilityDeviceTest {
          * @name $name
          * @version 1
          */
+        var requests = 0;
         lx.on('request', () => ($result));
         lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } });
     """.trimIndent()).id

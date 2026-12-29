@@ -27,7 +27,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     lock = Lock()
 
     def do_GET(self):
-        if self.path not in {'/stall.wav', '/expired.wav', '/backup.wav', '/soak.wav'}:
+        if self.path not in {'/stall.wav', '/expired-1.wav', '/expired-2.wav', '/backup.wav', '/soak.wav'}:
             self.send_error(404)
             return
         offset = 0
@@ -41,7 +41,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.streams[self.path] += 1
             attempt = self.streams[self.path]
         print(f'path={self.path} attempt={attempt} range={offset}', flush=True)
-        if self.path == '/expired.wav' or (self.path == '/backup.wav' and self.headers.get('X-MeloSnow-QA') != 'backup'):
+        if self.path.startswith('/expired-') or (self.path == '/backup.wav' and self.headers.get('X-MeloSnow-QA') != 'backup'):
             self.send_error(410)
             return
         partial = self.headers.get('Range') is not None
