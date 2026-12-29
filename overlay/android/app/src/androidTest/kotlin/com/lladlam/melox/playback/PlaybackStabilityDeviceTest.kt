@@ -53,7 +53,7 @@ class PlaybackStabilityDeviceTest {
             onMain { MeloXCastAudioTap.attach(pcmTap) }
             val active = connect()
             controller = active
-            val power = context.getSystemService(PowerManager::class.java)
+            val power = checkNotNull(context.getSystemService(PowerManager::class.java))
             onMain {
                 ui.bind(active)
                 active.setMediaItems(listOf(
@@ -169,7 +169,7 @@ class PlaybackStabilityDeviceTest {
         .setMediaMetadata(MediaMetadata.Builder().setTitle(id).build()).build()
 
     private fun <T> onMain(action: () -> T): T {
-        val task = FutureTask(action)
+        val task = FutureTask { action() }
         test.runOnMainSync(task)
         return task.get()
     }
