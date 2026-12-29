@@ -41,7 +41,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.streams[self.path] += 1
             attempt = self.streams[self.path]
         print(f'path={self.path} attempt={attempt} range={offset}', flush=True)
-        if self.path.startswith('/expired-') or (self.path == '/backup.wav' and self.headers.get('X-MeloSnow-QA') != 'backup'):
+        if self.path.startswith('/expired-') or (self.path == '/backup.wav' and self.headers.get('User-Agent') != 'MeloSnow QA backup'):
             self.send_error(410)
             return
         partial = self.headers.get('Range') is not None

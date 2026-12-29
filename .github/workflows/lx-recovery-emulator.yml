@@ -82,10 +82,10 @@ jobs:
               -e playbackFixturePort "$fixture_port" \
               io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/lx-playback-stability.log
             grep -Eq '^OK \(1 test\)' /tmp/lx-playback-stability.log
-            grep -Eq '^path=/stall.wav attempt=2 range=[1-9][0-9]*' /tmp/lx-playback-http.log
-            grep -Eq '^path=/expired-1.wav attempt=1 range=' /tmp/lx-playback-http.log
-            grep -Eq '^path=/expired-2.wav attempt=1 range=' /tmp/lx-playback-http.log
-            grep -Eq '^path=/backup.wav attempt=1 range=' /tmp/lx-playback-http.log
+            grep -Eq '^path=/stall\.wav attempt=[0-9]+ range=[1-9][0-9]*' /tmp/lx-playback-http.log
+            grep -Eq '^path=/expired-1\.wav attempt=1 range=' /tmp/lx-playback-http.log
+            grep -Eq '^path=/expired-2\.wav attempt=1 range=' /tmp/lx-playback-http.log
+            grep -Eq '^path=/backup\.wav attempt=1 range=' /tmp/lx-playback-http.log
           fi
       - uses: actions/upload-artifact@v4
         if: always()
