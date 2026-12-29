@@ -1,6 +1,11 @@
 name: LX recovery emulator check
 on:
   workflow_dispatch:
+    inputs:
+      playback_stability:
+        description: Run the HTTP, LX fallback, lyrics and screen-off playback checks
+        type: boolean
+        default: false
   push:
     branches: [qa/lx-auto-source-recovery-emulator]
 permissions:
@@ -24,6 +29,9 @@ jobs:
             upstream/melox/android/app/build.gradle.kts
             upstream/melox/android/gradle/wrapper/gradle-wrapper.properties
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Install the Android SDK and isolated test device
         run: sdkmanager "platform-tools" "platforms;android-37.1" "build-tools;37.0.0" "ndk;29.0.14206865" "emulator" "system-images;android-35;google_apis;x86_64"
       - name: Compile the QA application and instrumentation
@@ -31,16 +39,23 @@ jobs:
           bash build.sh prepare
           cd .work/prepare/android
           bash gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --max-workers=2             "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"             -PmeloxEmulator=true -PmeloxDebugSamePackage=false -PmeloxDebugApplicationIdSuffix=.deviceqa             -PmeloxTestInstrumentationRunner=androidx.test.runner.AndroidJUnitRunner
-      - name: Run the offline playback recovery test
+      - name: Run playback recovery on the Android emulator
+        env:
+          RUN_PLAYBACK_STABILITY: ${{ inputs.playback_stability }}
         run: |
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
-          echo no | avdmanager create avd -n lx-recovery -k "system-images;android-35;google_apis;x86_64" --force
-          "$ANDROID_HOME/emulator/emulator" -avd lx-recovery -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect > /tmp/lx-emulator.log 2>&1 &
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/lx-recovery-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd -n lx-recovery -k "system-images;android-35;google_apis;x86_64" --device pixel_6 --force
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx lx-recovery
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd lx-recovery -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader -feature -Vulkan > /tmp/lx-emulator.log 2>&1 &
           emulator_pid=$!
-          trap 'kill "$emulator_pid" || true' EXIT
           timeout 120 adb wait-for-device
           timeout 180 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
+          trap 'kill "$emulator_pid" || true' EXIT
+          adb logcat -v threadtime -s PlaybackStabilityQA MeloXPlayback AndroidRuntime > /tmp/lx-playback-guest.log 2>&1 &
           cd .work/prepare/android
           shopt -s nullglob
           app=(app/build/outputs/apk/debug/*x86_64*.apk)
@@ -52,6 +67,23 @@ jobs:
           adb install -t "${tests[0]}"
           adb shell am instrument -w -r             -e class 'com.lladlam.melox.playback.LxPlaybackDeviceTest#media3RestartsAtTheSamePositionWithAnotherLxScriptAfterTwoExpiredLinks'             io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/lx-instrumentation.log
           grep -Eq '^OK \(1 test\)' /tmp/lx-instrumentation.log
+          if [[ $RUN_PLAYBACK_STABILITY == true ]]; then
+            fixture_port=18796
+            python3 "$GITHUB_WORKSPACE/tools/qa/playback-http-fixture.py" --port "$fixture_port" > /tmp/lx-playback-http.log 2>&1 &
+            fixture_pid=$!
+            trap 'kill "$fixture_pid" "$emulator_pid" || true' EXIT
+            curl -fsS --retry 8 --retry-delay 1 --retry-connrefused --range 0-43 "http://127.0.0.1:$fixture_port/soak.wav" -o /dev/null
+            adb reverse "tcp:$fixture_port" "tcp:$fixture_port"
+            adb shell pm grant io.github.stdinin.melosnow.deviceqa android.permission.POST_NOTIFICATIONS
+            timeout 380 adb shell am instrument -w -r \
+              -e class com.lladlam.melox.playback.PlaybackStabilityDeviceTest \
+              -e playbackFixturePort "$fixture_port" \
+              io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/lx-playback-stability.log
+            grep -Eq '^OK \(1 test\)' /tmp/lx-playback-stability.log
+            grep -Eq '^path=/stall.wav attempt=2 range=[1-9][0-9]*' /tmp/lx-playback-http.log
+            grep -Eq '^path=/expired.wav attempt=2 range=' /tmp/lx-playback-http.log
+            grep -Eq '^path=/backup.wav attempt=1 range=' /tmp/lx-playback-http.log
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -59,3 +91,6 @@ jobs:
           path: |
             /tmp/lx-emulator.log
             /tmp/lx-instrumentation.log
+            /tmp/lx-playback-stability.log
+            /tmp/lx-playback-http.log
+            /tmp/lx-playback-guest.log
