@@ -1,0 +1,34 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
+@@ -26,6 +26,8 @@
+ import androidx.media3.common.Player
+ import androidx.media3.common.TrackSelectionParameters
+ import androidx.media3.common.util.UnstableApi
++import androidx.media3.datasource.DataSource
++import androidx.media3.datasource.DataSpec
+ import androidx.media3.datasource.DefaultDataSource
+ import androidx.media3.datasource.okhttp.OkHttpDataSource
+ import androidx.media3.datasource.cache.Cache
+@@ -1042,14 +1044,15 @@
+         super.onCreate()
+         clockOwner = java.lang.ref.WeakReference(this)
+         MeloXPlaybackModePreferences.initialize(this)
++        val mediaHttp = OkHttpDataSource.Factory(com.lladlam.melox.core.network.MeloXHttpClient.thirdPartyAndMedia)
+         val httpFactory = com.lladlam.melox.core.network.MeloXCountedDataSourceFactory(
+-            OkHttpDataSource.Factory(com.lladlam.melox.core.network.MeloXHttpClient.thirdPartyAndMedia)
+-                .setDefaultRequestProperties(
+-                    mapOf(
+-                        "User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36",
+-                        "Referer" to "https://music.163.com/",
+-                    ),
+-                ),
++            DataSource.Factory {
++                val http = mediaHttp.createDataSource()
++                object : DataSource by http {
++                    override fun open(dataSpec: DataSpec): Long =
++                        http.open(dataSpec.withRequestHeaders(playbackHttpHeaders(dataSpec.httpRequestHeaders)))
++                }
++            },
+             com.lladlam.melox.core.network.MeloXNetworkCategory.Playback,
+         )
+         downloadStore = MeloXDownloadStore.get(this)
