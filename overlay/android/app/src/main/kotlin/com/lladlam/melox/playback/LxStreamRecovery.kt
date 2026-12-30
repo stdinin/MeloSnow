@@ -5,15 +5,20 @@ internal data class LxRecoveryPlan(
     val attempts: Int = 0,
     val failedUrls: Set<String> = emptySet(),
     val failedScripts: Set<String> = emptySet(),
+    private val refreshStream: LxOpenedStream? = null,
 ) {
     fun allowsScript(id: String): Boolean = attempts < Limit || id !in failedScripts
 
     fun allowsUrl(url: String): Boolean = url !in failedUrls
 
+    fun preferredRefreshScript(sourceCode: String): String? =
+        refreshStream?.takeIf { it.sourceCode == sourceCode }?.scriptId
+
     fun next(stream: LxOpenedStream?): LxRecoveryPlan = copy(
         attempts = attempts + 1,
         failedUrls = stream?.let { failedUrls + it.url } ?: failedUrls,
         failedScripts = stream?.let { failedScripts + it.scriptId } ?: failedScripts,
+        refreshStream = stream.takeIf { attempts == 0 },
     )
 
     companion object {
@@ -22,7 +27,11 @@ internal data class LxRecoveryPlan(
     }
 }
 
-internal data class LxOpenedStream(val scriptId: String, val url: String)
+internal data class LxOpenedStream(
+    val scriptId: String,
+    val url: String,
+    val sourceCode: String? = null,
+)
 
 internal const val LX_RESOLUTION_GRACE_MS = 45_000L
 
@@ -30,7 +39,7 @@ internal class LxStreamRecovery(private val elapsedMs: () -> Long = { System.nan
     private data class Entry(
         val plan: LxRecoveryPlan,
         val stream: LxOpenedStream? = null,
-        val opened: Boolean = false,
+        val openedAtMs: Long? = null,
     )
 
     private val entries = object : LinkedHashMap<String, Entry>(64, .75f, true) {
@@ -74,18 +83,36 @@ internal class LxStreamRecovery(private val elapsedMs: () -> Long = { System.nan
         val uri = resolution.uri
         val plan = resolution.plan
         if (resolving[uri]?.callers?.contains(resolution) != true || plan != this.plan(uri)) return false
-        if (stream == null && plan == LxRecoveryPlan.Initial) entries.remove(uri)
-        else entries[uri] = Entry(plan, stream, opened = true)
+        if (stream == null && plan == LxRecoveryPlan.Initial) {
+            entries.remove(uri)
+        } else {
+            val openedAt = entries[uri]?.openedAtMs ?: elapsedMs()
+            entries[uri] = Entry(plan, stream, openedAtMs = openedAt)
+        }
         return true
     }
 
     @Synchronized fun isLxLink(uri: String): Boolean =
         entries[uri]?.stream != null || entries.values.any { it.stream?.url == uri }
 
+    @Synchronized fun bufferingTimedOut(uri: String, streamTimeoutMs: Long): Decision {
+        when (lookup(uri)) {
+            Lookup.Pending -> return Decision.Wait
+            Lookup.TimedOut -> return Decision.Exhausted
+            Lookup.Idle -> Unit
+        }
+        val entry = entries[uri] ?: return Decision.Unrelated
+        val openedAt = entry.openedAtMs
+        if (entry.stream != null && openedAt != null && elapsedMs() - openedAt < streamTimeoutMs) {
+            return Decision.Wait
+        }
+        return fail(uri)
+    }
+
     @Synchronized fun fail(uri: String): Decision {
         val entry = entries[uri] ?: return Decision.Unrelated
         if (entry.plan.attempts >= LxRecoveryPlan.Limit) return Decision.Exhausted
-        if (!entry.opened) return Decision.Wait
+        if (entry.openedAtMs == null) return Decision.Wait
         entries[uri] = Entry(entry.plan.next(entry.stream))
         return Decision.Retry
     }

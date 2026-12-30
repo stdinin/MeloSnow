@@ -267,7 +267,12 @@ class LxPlaybackDeviceTest {
         var player: ExoPlayer? = null
         val errors = CopyOnWriteArrayList<Int>()
         try {
-            install("杰翔 QA missing", "() => Promise.reject(new Error('fixture song missing'))")
+            install("杰翔 QA backup on retry", """({ info }) => {
+                if (String(info.musicInfo.songmid) === '111' && ++requests > 1) {
+                    return 'https://qa.invalid/backup.wav';
+                }
+                return Promise.reject(new Error('fixture song missing'));
+            }""")
             install("QA expiring", """({ info }) => {
                 if (String(info.musicInfo.songmid) !== '111') return Promise.reject(new Error('not found'));
                 requests++;
@@ -302,6 +307,7 @@ class LxPlaybackDeviceTest {
             await(device, active) { isPlaying && currentMediaItem?.mediaId == "222" }
             assertEquals(2, errors.size)
             assertEquals(listOf("/expired-1.wav", "/expired-2.wav"), requests.filter { it.startsWith("/expired") })
+            assertTrue("/backup.wav" in requests)
             assertTrue("/good.wav" in requests)
         } finally {
             onMain(device) { player?.release() }
