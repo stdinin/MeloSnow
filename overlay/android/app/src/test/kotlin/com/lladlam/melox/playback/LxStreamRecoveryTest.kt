@@ -115,6 +115,54 @@ class LxStreamRecoveryTest {
         assertEquals(LxStreamRecovery.Decision.Unrelated, state.fail(queueEntry))
     }
 
+    @Test fun lateLinkGetsAFullStreamWindowAndRepeatedResolutionCannotExtendIt() {
+        var time = 0L
+        val state = LxStreamRecovery { time }
+        val resolution = state.begin(queueEntry)
+        time = 10_888
+        assertTrue(state.opened(resolution, jiexiang))
+        state.finish(resolution)
+
+        time = 14_210
+        assertEquals(LxStreamRecovery.Decision.Wait, state.bufferingTimedOut(queueEntry, 12_000))
+        assertTrue(open(state, queueEntry, jiexiang))
+        time = 22_887
+        assertEquals(LxStreamRecovery.Decision.Wait, state.bufferingTimedOut(queueEntry, 12_000))
+        time++
+        assertEquals(LxStreamRecovery.Decision.Retry, state.bufferingTimedOut(queueEntry, 12_000))
+    }
+
+    @Test fun stalledResolutionRemainsBoundedAndAnExplicitMediaErrorCanRecoverImmediately() {
+        var time = 0L
+        val state = LxStreamRecovery { time }
+        val resolution = state.begin(queueEntry)
+        time = LX_RESOLUTION_GRACE_MS - 1
+        assertEquals(LxStreamRecovery.Decision.Wait, state.bufferingTimedOut(queueEntry, 12_000))
+        time++
+        assertEquals(LxStreamRecovery.Decision.Exhausted, state.bufferingTimedOut(queueEntry, 12_000))
+        state.finish(resolution)
+
+        assertTrue(open(state, queueEntry, jiexiang))
+        assertEquals(LxStreamRecovery.Decision.Retry, state.fail(queueEntry))
+    }
+
+    @Test fun firstRefreshPrefersTheSuccessfulScriptOnlyForItsOwnPlatform() {
+        val state = LxStreamRecovery()
+        val original = jiexiang.copy(sourceCode = "wy")
+        assertTrue(open(state, queueEntry, original))
+        assertEquals(LxStreamRecovery.Decision.Retry, state.fail(queueEntry))
+        val refresh = state.plan(queueEntry)
+        assertEquals(original.scriptId, refresh.preferredRefreshScript("wy"))
+        assertNull(refresh.preferredRefreshScript("kw"))
+        assertFalse(refresh.allowsUrl(original.url))
+
+        assertTrue(open(state, queueEntry, original.copy(url = refreshed.url)))
+        assertEquals(LxStreamRecovery.Decision.Retry, state.fail(queueEntry))
+        val fallback = state.plan(queueEntry)
+        assertNull(fallback.preferredRefreshScript("wy"))
+        assertFalse(fallback.allowsScript(original.scriptId))
+    }
+
     private fun open(state: LxStreamRecovery, uri: String, stream: LxOpenedStream?): Boolean {
         val resolution = state.begin(uri)
         return try {

@@ -1,0 +1,116 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -37,8 +37,9 @@
+     val sourceQuality: String? = null,
+     /** Best-effort tier represented by [sourceQuality]; not a probe of the URL. */
+     val actualQuality: AudioQualityTier? = null,
++    val sourceCode: String? = null,
+ ) {
+-    fun openedStream() = LxOpenedStream(sourceId, url)
++    fun openedStream() = LxOpenedStream(sourceId, url, sourceCode)
+ }
+ 
+ /** Resolves a song through locally installed LX Music user API scripts. */
+@@ -273,8 +274,10 @@
+             }
+         }
+         if (validSourceCodes.isEmpty()) return null
++        val refreshScript = validSourceCodes.firstNotNullOfOrNull(recovery::preferredRefreshScript)
+         val candidates = orderLxScriptsForPlayback(LxUserSourceStore.enabled(appContext))
+             .filter { recovery.allowsScript(it.id) }
++            .sortedBy { refreshScript != null && it.id != refreshScript }
+         for ((index, record) in candidates.withIndex()) {
+             if (!scopeCurrent(scope)) return null
+             val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull() ?: continue
+@@ -319,6 +322,7 @@
+                                     requestHeaders = MeloSnowLxPolicy.headers((value as? Map<*, *>)?.get("headers")),
+                                     sourceQuality = sourceQuality,
+                                     actualQuality = lxQualityTier(sourceQuality),
++                                    sourceCode = source,
+                                 )
+                             }
+                         }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
+@@ -44,6 +44,8 @@
+ import androidx.media3.exoplayer.audio.ForwardingAudioSink
+ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
++import androidx.media3.exoplayer.source.LoadEventInfo
++import androidx.media3.exoplayer.source.MediaLoadData
+ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+ import androidx.media3.session.CommandButton
+@@ -122,6 +124,7 @@
+ import kotlinx.coroutines.withTimeout
+ import kotlinx.coroutines.sync.Semaphore
+ import kotlinx.coroutines.sync.withPermit
++import java.io.IOException
+ 
+ @OptIn(UnstableApi::class)
+ class MeloXPlaybackService : MediaSessionService(), MeloXLanHost {
+@@ -213,9 +216,11 @@
+                     if (bufferingStartedAtRealtimeMs == 0L) bufferingStartedAtRealtimeMs = now
+                     val elapsed = now - bufferingStartedAtRealtimeMs
+                     if (elapsed >= STALL_BUFFERING_TIMEOUT_MS) {
+-                        Log.w(TAG, "Playback stalled in STATE_BUFFERING for ${elapsed}ms, attempting seamless recovery")
+-                        bufferingStartedAtRealtimeMs = 0L
+                         val recovery = recoverLxStream(active, waitForResolution = true)
++                        if (recovery != LxStreamRecovery.Decision.Wait) {
++                            bufferingStartedAtRealtimeMs = 0L
++                            Log.w(TAG, "Playback stalled in STATE_BUFFERING for ${elapsed}ms, recovery=$recovery")
++                        }
+                         when (recovery) {
+                             LxStreamRecovery.Decision.Exhausted -> {
+                                 active.pause()
+@@ -1766,6 +1771,31 @@
+                                                  bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                         if (deck === player || deck === incomingPlayer) mixMeter?.underrun(elapsedSinceLastFeedMs)
+                     }
++
++                    override fun onLoadCanceled(
++                        eventTime: AnalyticsListener.EventTime,
++                        loadEventInfo: LoadEventInfo,
++                        mediaLoadData: MediaLoadData,
++                    ) {
++                        if (deck !== player || mediaLoadData.dataType != C.DATA_TYPE_MEDIA) return
++                        Log.d(TAG, "Media load canceled durationMs=${loadEventInfo.loadDurationMs} bytes=${loadEventInfo.bytesLoaded}")
++                    }
++
++                    override fun onLoadError(
++                        eventTime: AnalyticsListener.EventTime,
++                        loadEventInfo: LoadEventInfo,
++                        mediaLoadData: MediaLoadData,
++                        error: IOException,
++                        wasCanceled: Boolean,
++                    ) {
++                        if (deck !== player || mediaLoadData.dataType != C.DATA_TYPE_MEDIA) return
++                        val causes = generateSequence<Throwable>(error) { it.cause }.take(6).toList()
++                        val status = causes.filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
++                            .firstOrNull()?.responseCode
++                        val failure = causes.joinToString("/") { it.javaClass.simpleName }
++                        Log.w(TAG, "Media load failed durationMs=${loadEventInfo.loadDurationMs} bytes=${loadEventInfo.bytesLoaded} " +
++                            "httpStatus=$status canceled=$wasCanceled cause=$failure")
++                    }
+                 })
+                 addListener(object : Player.Listener {
+                     override fun onPlayerError(error: PlaybackException) {
+@@ -1856,12 +1886,12 @@
+         val item = active.currentMediaItem ?: return LxStreamRecovery.Decision.Unrelated
+         val uri = item.localConfiguration?.uri ?: return LxStreamRecovery.Decision.Unrelated
+         val recovery = playbackResolver.lxRecovery
+-        if (waitForResolution) when (recovery.lookup(uri.toString())) {
+-            LxStreamRecovery.Lookup.Pending -> return LxStreamRecovery.Decision.Wait
+-            LxStreamRecovery.Lookup.TimedOut -> return LxStreamRecovery.Decision.Exhausted
+-            LxStreamRecovery.Lookup.Idle -> Unit
+-        }
+-        val decision = recovery.fail(uri.toString())
++        val identity = uri.toString()
++        val decision = if (waitForResolution) {
++            recovery.bufferingTimedOut(identity, STALL_BUFFERING_TIMEOUT_MS)
++        } else {
++            recovery.fail(identity)
++        }
+         if (decision == LxStreamRecovery.Decision.Retry) {
+             val index = active.currentMediaItemIndex
+             val entry = item.mediaMetadata.extras?.getString(PlaybackCommands.QUEUE_ENTRY_ID_KEY)
