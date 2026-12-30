@@ -73,7 +73,7 @@ jobs:
           classes="com.lladlam.melox.core.network.LxSongSearchDeviceTest,com.lladlam.melox.core.music.provider.ImportedSnapshotDeviceTest,com.lladlam.melox.core.music.provider.LibrarySyncStateStoreDeviceTest,com.lladlam.melox.core.music.provider.LibraryTransferDeviceTest,com.lladlam.melox.core.provider.lxuser.LxHttpQueueInteropTest,com.lladlam.melox.core.provider.lxuser.LxNativeRuntimeInteropTest,com.lladlam.melox.core.provider.lxuser.LxSourceReplacementDeviceTest,com.lladlam.melox.playback.LxPlaybackDeviceTest"
           adb shell am instrument -w -r -e class "$classes" \
             io.github.stdinin.melosnow.deviceqa.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/instrumentation.log
-          grep -Eq '^OK \(19 tests\)' /tmp/instrumentation.log
+          grep -Eq '^OK \(20 tests\)' /tmp/instrumentation.log
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|INSTRUMENTATION_STATUS_CODE: -[12]' /tmp/instrumentation.log; then exit 1; fi
 
           echo "=== Downloading and verifying published build-239 universal APK ==="

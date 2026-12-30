@@ -88,6 +88,29 @@ class LxNativeRuntimeInteropTest {
         }
     }
 
+    @Test fun slowMusicUrlOnlyUsesTheShortDeadlineWhenAnotherCandidateRemains() {
+        val fixture = LxUserScript("""
+            lx.on("request", () => new Promise(resolve => {
+              setTimeout(() => resolve("https://example.invalid/late"), 8_000)
+            }))
+            lx.send("inited", { sources: { kw: { type: "music", actions: ["musicUrl"], qualitys: ["128k"] } } })
+        """.trimIndent())
+        val client = OkHttpClient.Builder().addInterceptor { error("No HTTP expected") }.build()
+        val args = mapOf("source" to "kw")
+
+        LxUserRuntime(client).use { runtime ->
+            runtime.load(fixture)
+            assertThrows(java.util.concurrent.TimeoutException::class.java) {
+                runtime.callMusicUrl(args, hasNextCandidate = true)
+            }
+            assertThrows(IllegalStateException::class.java) { runtime.supportsSource("kw") }
+        }
+        LxUserRuntime(client).use { runtime ->
+            runtime.load(fixture)
+            assertEquals("https://example.invalid/late", runtime.callMusicUrl(args, hasNextCandidate = false))
+        }
+    }
+
     @Test fun abortSuppressesAResponseAlreadyQueuedForTheJsThread() {
         val client = OkHttpClient.Builder().addInterceptor { error("No HTTP expected") }.build()
         LxUserRuntime(client).use { runtime ->

@@ -1,0 +1,89 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -153,8 +153,16 @@
+     }
+ 
+     /** Invokes a V5 action (musicUrl, lyric, or pic) and returns its raw result. */
+-    fun callAction(action: String, args: Map<String, Any?>): Any? = try {
+-        runtimeThread.call { callActionOnRuntimeThread(action, args) }
++    fun callAction(action: String, args: Map<String, Any?>): Any? =
++        callAction(action, args, ACTION_TIMEOUT_MS)
++
++    // Let a stalled script yield to the next enabled candidate sooner. Keep the
++    // full deadline when there is no later candidate to try.
++    internal fun callMusicUrl(args: Map<String, Any?>, hasNextCandidate: Boolean): Any? =
++        callAction("musicUrl", args, if (hasNextCandidate) MUSIC_URL_FALLBACK_TIMEOUT_MS else ACTION_TIMEOUT_MS)
++
++    private fun callAction(action: String, args: Map<String, Any?>, timeoutMs: Long): Any? = try {
++        runtimeThread.call { callActionOnRuntimeThread(action, args, timeoutMs) }
+     } catch (error: TimeoutException) {
+         // Invalidate the context so late HTTP/timer callbacks cannot settle the
+         // next song's request. A future session starts from a clean script.
+@@ -165,7 +173,7 @@
+         throw error
+     }
+ 
+-    private fun callActionOnRuntimeThread(action: String, args: Map<String, Any?>): Any? {
++    private fun callActionOnRuntimeThread(action: String, args: Map<String, Any?>, timeoutMs: Long): Any? {
+         require(action == "musicUrl" || action == "lyric" || action == "pic") {
+             "Unsupported LX action: $action"
+         }
+@@ -204,7 +212,7 @@
+             done.countDown()
+         })
+ 
+-        drainUntil(done)
++        drainUntil(done, timeoutMs)
+         errorRef.get()?.let { throw it }
+         val resolved = resultRef.get()
+         if (action != "musicUrl") {
+@@ -803,8 +811,8 @@
+         runCatching { then.call(resolve, reject) }.onFailure(onError)
+     }
+ 
+-    private fun drainUntil(done: CountDownLatch) {
+-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ACTION_TIMEOUT_MS)
++    private fun drainUntil(done: CountDownLatch, timeoutMs: Long) {
++        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+         while (System.nanoTime() < deadline) {
+             check(!closed.get()) { "LX runtime is closed" }
+             if (done.count == 0L) return
+@@ -946,6 +954,7 @@
+         // any declared source as an intentional, documented superset.
+         private val SUPPORT_LX_ACTIONS = listOf("musicUrl", "lyric", "pic")
+         private const val ACTION_TIMEOUT_MS = HTTP_TIMEOUT_MS + 2_000L
++        private const val MUSIC_URL_FALLBACK_TIMEOUT_MS = 6_000L
+         private const val LX_USER_AGENT =
+             "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/69.0.3497.100 Safari/537.36"
+ 
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -273,9 +273,10 @@
+             }
+         }
+         if (validSourceCodes.isEmpty()) return null
+-        for (record in orderLxScriptsForPlayback(LxUserSourceStore.enabled(appContext))) {
++        val candidates = orderLxScriptsForPlayback(LxUserSourceStore.enabled(appContext))
++            .filter { recovery.allowsScript(it.id) }
++        for ((index, record) in candidates.withIndex()) {
+             if (!scopeCurrent(scope)) return null
+-            if (!recovery.allowsScript(record.id)) continue
+             val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull() ?: continue
+             var phase = "load"
+             val resolved = lxAttempt {
+@@ -294,13 +295,13 @@
+                         val candidateSong = buildLxMusicInfo(track, source, sourceQuality)
+                         lxAttempt candidate@{
+                             if (!scopeCurrent(scope)) return@candidate null
+-                            runtime.callAction(
+-                                "musicUrl",
++                            runtime.callMusicUrl(
+                                 candidateSong + mapOf(
+                                     "source" to source,
+                                     "type" to sourceQuality,
+                                     "musicInfo" to candidateSong,
+                                 ),
++                                hasNextCandidate = index < candidates.lastIndex,
+                             )
+                         }.onFailure {
+                             Log.w(TAG, "LX candidate failed script=${record.id} source=$source quality=$sourceQuality failure=${it.javaClass.simpleName}")
