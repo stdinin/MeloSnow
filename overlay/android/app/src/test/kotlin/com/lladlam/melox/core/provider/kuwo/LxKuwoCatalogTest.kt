@@ -53,6 +53,31 @@ class LxKuwoCatalogTest {
         assertEquals("42", resolved)
         assertEquals("9", kwPlaylistId(items.last().id.value) { error("direct ID") })
     }
+    @Test fun publicPlaylistUsesLxVersionOnEveryPage() = kotlinx.coroutines.runBlocking {
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url
+            assertEquals("nplserver.kuwo.cn", url.host)
+            assertEquals("MUSIC_9.0.5.0_W1", url.queryParameter("vipver"))
+            assertEquals("42", url.queryParameter("pid"))
+            assertEquals("1", url.queryParameter("rn"))
+            assertNull(request.header("Cookie"))
+            val track = if (url.queryParameter("pn") == "0") 8 else 9
+            okhttp3.Response.Builder().request(request).code(200).message("OK")
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .body("""{"result":"ok","total":2,"musiclist":[{"id":$track,"name":"Test"}]}""".toResponseBody()).build()
+        }.build()
+        val catalog = LxKuwoCatalog(http) {
+            MusicTrack(MusicResourceId(MusicSource.Kuwo, it.getString("MUSICRID")), "Test", emptyList())
+        }
+        val row = MusicPlaylistSummary(MusicResourceId(MusicSource.Kuwo, KW_PUBLIC + "42"), "Public")
+        val first = catalog.playlist(row, 1, 1)
+        val second = catalog.playlist(row, 2, 1)
+        assertEquals("MUSIC_8", first.tracks.single().id.value)
+        assertEquals(true, first.hasMore)
+        assertEquals("MUSIC_9", second.tracks.single().id.value)
+        assertEquals(false, second.hasMore)
+    }
     @Test fun recommendationsUseGuestIdentityAndSkipZeroLimit() = kotlinx.coroutines.runBlocking {
         var calls = 0
         val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->

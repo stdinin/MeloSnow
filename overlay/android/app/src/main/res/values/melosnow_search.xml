@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="melosnow_search_unavailable">Search is temporarily unavailable. Try again.</string>
+    <string name="melosnow_artist_detail_unavailable">Artist tracks are unavailable. Try again.</string>
+    <string name="melosnow_playlist_detail_unavailable">Playlist tracks are unavailable. Try again.</string>
+    <string name="melosnow_collection_next_page_failed">Could not load the next page.</string>
+    <string name="melosnow_collection_loading_all">Loading all tracks</string>
+    <string name="melosnow_collection_cancel_loading">Cancel loading</string>
 </resources>

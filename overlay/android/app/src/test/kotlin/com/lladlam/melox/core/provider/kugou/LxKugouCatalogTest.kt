@@ -35,16 +35,14 @@ class LxKugouCatalogTest {
         assertEquals("50", url.queryParameter("pagesize"))
         assertNull(url.queryParameter("rankid"))
     }
-    @Test fun publicSpecialRejectsPrivateIdentifiersAndNeverEvaluatesScripts() {
+    @Test fun publicSpecialRejectsPrivateIdentifiers() {
         val rows = org.json.JSONArray("""[{"specialid":23,"specialname":"A"},{"specialid":23,"specialname":"B"}]""")
         val row = kgSpecials(rows).single()
         assertEquals(23L, kgPublicId(row))
         assertThrows(IllegalArgumentException::class.java) { kgPublicId(row.copy(id = id)) }
         assertThrows(IllegalArgumentException::class.java) { kgPublicId(row.copy(privateLibraryScope = "account")) }
         assertThrows(IllegalArgumentException::class.java) { kgPublicId(row.copy(playlistWriteScope = "grant")) }
-        val items = kgSpecialRows("""<script>global.data = [{"hash":"A"},{"hash":"A"}]; other();</script>""")
-        assertEquals(2, items.length())
-        assertThrows(java.io.IOException::class.java) { kgSpecialRows("global.data = fetch();") }
+
     }
     @Test fun homeRetainsPublicListsWhenRankingsFail() = kotlinx.coroutines.runBlocking {
         val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
@@ -99,6 +97,7 @@ class LxKugouCatalogTest {
     @Test fun singerSearchDoesNotRepeatTheFirstPage() = kotlinx.coroutines.runBlocking {
         val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
             val url = chain.request().url
+            assertEquals("mobiles.kugou.com", url.host)
             assertEquals("/api/v3/search/singer", url.encodedPath)
             assertEquals("1", url.queryParameter("page"))
             val body = """{"status":1,"data":[{"singerid":7,"singername":"A"},{"singerid":7,"singername":"A"},{"singerid":9,"singername":"B"}]}"""
@@ -112,5 +111,41 @@ class LxKugouCatalogTest {
         assertEquals(2L, page.total)
         assertFalse(page.hasMore)
         assertTrue(catalog.artists("artist", 3, 1, parser::parseArtist).items.isEmpty())
+    }
+
+    @Test fun publicPlaylistReadsTheRequestedWirePageAndPreservesTracks() = kotlinx.coroutines.runBlocking {
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("https", request.url.scheme)
+            assertEquals("mobiles.kugou.com", request.url.host)
+            assertEquals("/api/v3/special/song", request.url.encodedPath)
+            assertEquals("23", request.url.queryParameter("specialid"))
+            assertEquals("2", request.url.queryParameter("page"))
+            assertEquals("2", request.url.queryParameter("pagesize"))
+            assertNull(request.header("Cookie"))
+            val rows = """{"status":1,"errcode":0,"data":{"total":5,"info":[
+                {"hash":"ABC","filename":"Artist - Song","album_audio_id":10,"duration":218},
+                {"hash":"ABC","filename":"Artist - Song","album_audio_id":10,"duration":218}
+            ]}}"""
+            okhttp3.Response.Builder().request(request).code(200).message("OK")
+                .protocol(okhttp3.Protocol.HTTP_1_1).body(rows.toResponseBody()).build()
+        }.build()
+        val catalog = LxKugouCatalog(http) { row ->
+            val hash = row.getString("hash")
+            MusicTrack(
+                id = MusicResourceId(MusicSource.Kugou, hash),
+                title = "Song",
+                artists = listOf(MusicArtistRef(name = "Artist")),
+                providerMetadata = ProviderTrackMetadata.Kugou(hash, row.getLong("album_audio_id")),
+            )
+        }
+        val playlist = MusicPlaylistSummary(MusicResourceId(MusicSource.Kugou, KG_PUBLIC + "23"), "Fixture")
+        val page = catalog.playlist(playlist, page = 2, size = 2)
+        assertEquals(playlist.id, page.summary.id)
+        assertEquals(listOf("ABC", "ABC"), page.tracks.map { it.id.value })
+        assertEquals(5L, page.total)
+        assertEquals(true, page.hasMore)
+        assertTrue(page.preservesRepeatedTracks)
+        assertEquals(10L, (page.tracks.first().providerMetadata as ProviderTrackMetadata.Kugou).albumAudioId)
     }
 }

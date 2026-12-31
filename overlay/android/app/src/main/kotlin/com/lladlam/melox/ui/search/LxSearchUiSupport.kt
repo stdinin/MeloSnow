@@ -125,3 +125,10 @@ internal fun lxMiguOnlyUnifiedSearch(
     unifiedEnabled: Boolean,
     unifiedSources: Set<SourceId>,
 ): Boolean = selectedPlugin == null && unifiedEnabled && unifiedSources == setOf(SourceId.MiguPublicSearch)
+
+/** Catalog search uses the same explicit scope as song search, excluding song-only sources. */
+internal fun lxCollectionSearchSources(
+    currentSource: MusicSource,
+    unifiedEnabled: Boolean,
+    unifiedSources: Set<SourceId>,
+): Set<SourceId> = lxUnifiedCatalogSearchSources(lxLiveSearchSources(currentSource, unifiedEnabled, unifiedSources))

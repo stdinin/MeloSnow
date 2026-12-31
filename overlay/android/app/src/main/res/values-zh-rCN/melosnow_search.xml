@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="melosnow_search_unavailable">搜索暂不可用，请重试</string>
+    <string name="melosnow_artist_detail_unavailable">艺术家作品暂时无法加载</string>
+    <string name="melosnow_playlist_detail_unavailable">歌单曲目暂时无法加载</string>
+    <string name="melosnow_collection_next_page_failed">下一页加载失败</string>
+    <string name="melosnow_collection_loading_all">正在加载全部曲目</string>
+    <string name="melosnow_collection_cancel_loading">取消加载</string>
 </resources>
