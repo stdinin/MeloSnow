@@ -171,4 +171,18 @@ class LxStreamRecoveryTest {
             state.finish(resolution)
         }
     }
+
+    @Test fun resolutionTimeoutCanRetryOnceBeforeAnyLinkIsOpened() {
+        val recovery = LxStreamRecovery()
+        val uri = "melox://track/migu/test"
+        assertEquals(LxStreamRecovery.Decision.Retry, recovery.retryResolutionTimeout(uri))
+        assertEquals(LxRecoveryPlan.Initial, recovery.plan(uri))
+        val resolving = recovery.begin(uri)
+        recovery.opened(resolving, LxOpenedStream("script", "https://example.test/audio", "mg"))
+        recovery.finish(resolving)
+        assertEquals(LxStreamRecovery.Decision.Exhausted, recovery.retryResolutionTimeout(uri))
+        assertEquals(LxStreamRecovery.Decision.Retry, recovery.fail(uri))
+        recovery.leave(uri)
+        assertEquals(LxStreamRecovery.Decision.Retry, recovery.retryResolutionTimeout(uri))
+    }
 }

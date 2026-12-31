@@ -173,7 +173,7 @@ jobs:
               failed=1
             fi
             if [[ $fixture_ready == true ]] && reset_profile && adb shell input keyevent KEYCODE_WAKEUP \
-                && run_instrumentation 150 '3 tests' /tmp/lx-recovery-edge.log \
+                && run_instrumentation 150 '4 tests' /tmp/lx-recovery-edge.log \
                   "$playback_tests.PlaybackRecoveryEdgeDeviceTest" -e playbackFixturePort "$fixture_port"; then
               record recovery-edge pass
             else

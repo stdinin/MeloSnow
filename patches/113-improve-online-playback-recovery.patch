@@ -1,0 +1,274 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -28,6 +28,9 @@
+ import java.io.IOException
+ import java.util.Locale
+ import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.TimeoutException
++import java.util.concurrent.atomic.AtomicBoolean
++import java.net.SocketTimeoutException
+
+ internal data class LxUserPlaybackResult(
+     val sourceId: String,
+@@ -158,7 +161,11 @@
+             val resolved = existing.get(45L, java.util.concurrent.TimeUnit.SECONDS)
+             if (!scopeCurrent(requestKey.scripts)) throw IOException("音源已变更，请重新播放")
+             resolved
+-        }.getOrNull()
++        }.getOrElse { error ->
++            val timeout = error.cause as? LxResolutionTimeoutException
++            if (timeout != null) throw timeout
++            null
++        }
+         return try {
+             if (!scopeCurrent(requestKey.scripts)) throw IOException("音源已变更，请重新播放")
+             val resolved = resolveUncached(track, quality, requestKey.scripts, recovery, allowCrossPlatform)
+@@ -182,23 +189,26 @@
+     ): LxUserPlaybackResult? {
+         val budget = LxPlaybackBudget()
+         if (LxUserSourceStore.enabled(appContext).none { recovery.allowsScript(it.id) }) return null
+-        if (LxMiguCatalog.ids(track.id) != null)
+-            return resolveSourceCandidates(track, quality, listOf("mg"), scope, recovery, budget)
++        val isMigu = LxMiguCatalog.ids(track.id) != null
++        val timedOut = AtomicBoolean()
+         val title = track.title
+         val artist = track.artists.firstOrNull()?.name.orEmpty().trim()
+         // An ID suffices on the original platform. Never match across platforms without metadata.
+-        val origin = lxSourceCode(track.id.source) ?: return null
+-        // Do not initialize unrelated scripts or search other platforms on an original-ID hit.
+-        resolveSourceCandidates(track, quality, listOf(origin), scope, recovery, budget)?.let { return it }
+-        if (!allowCrossPlatform || budget.expired() || title.isBlank() || artist.isBlank() || artist == "未知歌手") return null
++        val origin = if (isMigu) "mg" else lxSourceCode(track.id.source) ?: return null
++        resolveSourceCandidates(track, quality, listOf(origin), scope, recovery, budget, timedOut)?.let { return it }
++        if (!allowCrossPlatform || budget.expired() || title.isBlank() || artist.isBlank() || artist == "未知歌手") {
++            if (isMigu && timedOut.get()) throw LxResolutionTimeoutException()
++            return null
++        }
+         val orderedSources = supportedLxSourceCodes(scope, recovery, budget).let { supported ->
+             LxMusicPlatforms.filter { it != origin && it in supported }
+         }
+         for (code in orderedSources) {
+             if (!scopeCurrent(scope) || budget.expired()) return null
+             val candidate = trackForLxSource(track, code, budget) ?: continue
+-            resolveSourceCandidates(candidate, quality, listOf(code), scope, recovery, budget)?.let { return it }
+-        }
++            resolveSourceCandidates(candidate, quality, listOf(code), scope, recovery, budget, timedOut)?.let { return it }
++        }
++        if (isMigu && timedOut.get()) throw LxResolutionTimeoutException()
+         Log.i(TAG, "LX unresolved source=${track.id.sourceId.value} scripts=${LxUserSourceStore.enabled(appContext).size}")
+         return null
+     }
+@@ -219,13 +229,14 @@
+      * another platform to an LX script.
+      */
+     private fun trackForLxSource(track: MusicTrack, code: String, budget: LxPlaybackBudget): MusicTrack? {
+-        if (code == lxSourceCode(track.id.source)) return track
+-        // MeloX has no Migu provider, so there is no trustworthy Migu id to look up.
++        val originalSource = track.id.sourceId.builtIn
++        if (code == originalSource?.let(::lxSourceCode)) return track
++        // Cross-platform lookup cannot supply the two Migu identifiers required by its LX script.
+         if (code == "mg") return null
+         val providerSource = when (code) {
+             "wy" -> MusicSource.Netease
+             "tx" -> MusicSource.QQMusic
+-            "kg" -> if (track.id.source == MusicSource.KugouLite) MusicSource.KugouLite else MusicSource.Kugou
++            "kg" -> if (originalSource == MusicSource.KugouLite) MusicSource.KugouLite else MusicSource.Kugou
+             "kw" -> MusicSource.Kuwo
+             else -> return null
+         }
+@@ -267,6 +278,7 @@
+         scope: String,
+         recovery: LxRecoveryPlan,
+         budget: LxPlaybackBudget,
++        timedOut: AtomicBoolean,
+     ): LxUserPlaybackResult? {
+         val lxQuality = quality.toLxQuality()
+         val validSourceCodes = sourceCodes.filter { code ->
+@@ -283,9 +295,12 @@
+         val candidates = orderLxScriptsForPlayback(LxUserSourceStore.enabled(appContext))
+             .filter { recovery.allowsScript(it.id) }
+             .sortedBy { refreshScript != null && it.id != refreshScript }
+-        for ((index, record) in candidates.withIndex()) {
+-            if (!scopeCurrent(scope) || budget.expired()) return null
+-            val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull() ?: continue
++        return firstLxCandidate(candidates.size, { budget.remainingMs() }) { index ->
++            val record = candidates[index]
++            if (!scopeCurrent(scope) || budget.expired()) return@firstLxCandidate null
++            val startedAt = System.nanoTime()
++            val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull()
++                ?: return@firstLxCandidate null
+             var phase = "load"
+             val resolved = lxAttempt {
+                 if (!scopeCurrent(scope)) return@lxAttempt null
+@@ -314,6 +329,7 @@
+                                 budgetMs = budget.remainingMs(),
+                             )
+                         }.onFailure {
++                            if (it is TimeoutException || it is SocketTimeoutException) timedOut.set(true)
+                             Log.w(TAG, "LX candidate failed script=${record.id} source=$source quality=$sourceQuality failure=${it.javaClass.simpleName}")
+                         }.getOrNull()?.let { value ->
+                             val url = MeloSnowLxPolicy.url(when (value) {
+@@ -323,7 +339,9 @@
+                             })
+                             Log.d(TAG, "LX candidate result script=${record.id} source=$source quality=$sourceQuality url=${url != null}")
+                             val headers = MeloSnowLxPolicy.headers((value as? Map<*, *>)?.get("headers"))
+-                            url?.takeIf { recovery.allowsUrl(it) && failedLinks.accepts(it) }?.takeIf {
++                            val rejected = url != null && (!recovery.allowsUrl(url) || !failedLinks.accepts(url))
++                            if (rejected) Log.d(TAG, "LX candidate rejected source=$source reason=previous_link")
++                            url?.takeUnless { rejected }?.takeIf {
+                                 // Keep the common first play to a single GET. Probe only
+                                 // alternate recovery candidates; re-opening the preferred
+                                 // script at the saved position must not consume its signed URL.
+@@ -343,18 +361,20 @@
+                     }
+                     .firstOrNull() ?: throw IOException("LX 音乐源没有返回可播放链接")
+             }.onSuccess {
+-                Log.i(TAG, "LX resolved source=${track.id.sourceId.value} script=${record.id}")
++                Log.d(TAG, "LX candidate usable source=${track.id.sourceId.value} script=${record.id} " +
++                    "elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
+             }.onFailure { error ->
++                if (error is TimeoutException || error is SocketTimeoutException) timedOut.set(true)
+                 Log.w(
+                     TAG,
+                     "LX failed source=${track.id.sourceId.value} script=${record.id} phase=$phase " +
+                         "error=${error.javaClass.simpleName}",
+                 )
+             }.getOrNull()
+-            if (!scopeCurrent(scope)) return null
+-            if (resolved != null) return resolved
+-        }
+-        return null
++            resolved?.takeIf { scopeCurrent(scope) }
++        }?.also {
++            Log.i(TAG, "LX resolved source=${track.id.sourceId.value} script=${it.sourceId} matchedSource=${it.sourceCode}")
++        }
+     }
+
+     private fun searchMatchedProviderTrack(source: MusicSource, target: MusicTrack, budget: LxPlaybackBudget): MusicTrack? {
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
+@@ -299,7 +299,8 @@
+             val track = com.lladlam.melox.core.music.model.MeloXTrackJson.decode(org.json.JSONObject(raw))
+                 ?.takeIf { it.id == id && it.availability in setOf(com.lladlam.melox.core.music.model.TrackAvailability.Playable, com.lladlam.melox.core.music.model.TrackAvailability.Unknown) }
+                 ?: throw IOException("咪咕曲目标识或状态不符")
+-            val lx = lxUserPlayback?.resolve(track, quality, recovery)
++            Log.i(TAG, "Resolve start purpose=$purpose source=migu quality=${quality.name} attempt=${recovery.attempts}")
++            val lx = lxUserPlayback?.resolve(track, quality, recovery, allowCrossPlatform = recovery.attempts > 0)
+                 ?: throw MeloXPlaybackUnavailableException("没有可用的咪咕洛雪音源")
+             ResolvedRequest(uri = Uri.parse(lx.url), headers = lx.requestHeaders, actual = lx.actualQuality,
+                 expiresAtEpochMs = System.currentTimeMillis() + MeloSnowLxPolicy.ttlMs,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/PluginMediaDataSource.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/PluginMediaDataSource.kt
+@@ -154,9 +154,14 @@
+                 if (trace) {
+                     val openedAt = SystemClock.elapsedRealtime()
+                     mediaOpenedAtMs = openedAt
++                    val contentType = source.responseHeaders.entries
++                        .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
++                        ?.value?.firstOrNull()?.substringBefore(';')?.lowercase(java.util.Locale.ROOT)?.trim()
++                        ?.takeIf { it.length <= 80 && it.matches(MEDIA_TYPE) }
+                     Log.d("MeloXPlayback", "Media opened resolveMs=${resolvedAt - startedAt} " +
+                         "openMs=${openedAt - resolvedAt} offset=${dataSpec.position} length=$length " +
+-                        "contentRange=${source.responseHeaders.keys.any { it.equals("Content-Range", ignoreCase = true) }}")
++                        "contentRange=${source.responseHeaders.keys.any { it.equals("Content-Range", ignoreCase = true) }} " +
++                        "contentType=$contentType")
+                 }
+             }
+         } catch (error: Throwable) { close(); throw error }
+@@ -174,4 +179,8 @@
+     override fun getUri(): Uri? = delegate?.uri?.let(routes.resolver::resolveReportedUri)
+     override fun getResponseHeaders(): Map<String, List<String>> = delegate?.responseHeaders.orEmpty()
+     override fun close() { try { delegate?.close() } finally { delegate = null; native = null; mediaOpenedAtMs = null } }
++
++    private companion object {
++        val MEDIA_TYPE = Regex("[a-z0-9.+-]+/[a-z0-9.+-]+")
++    }
+ }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
+@@ -505,8 +505,11 @@
+             // 重开取流会 EOF / 403。重试策略已会在第一次重试前作废缓存，这里兜「重试也
+             // 失败」：作废缓存 + prepare() 原地重开，最多两次。否则播放器会停在错误态
+             // ——用户看到的就是「一拖进度条就无法继续播放」。
+-            val lxRecovery = if (active != null && isLxStreamError(error)) recoverLxStream(active)
+-                else LxStreamRecovery.Decision.Unrelated
++            val lxRecovery = when {
++                active != null && hasLxResolutionTimeout(error) -> recoverLxStream(active, resolutionTimeout = true)
++                active != null && isLxStreamError(error) -> recoverLxStream(active)
++                else -> LxStreamRecovery.Decision.Unrelated
++            }
+             if (lxRecovery == LxStreamRecovery.Decision.Retry || lxRecovery == LxStreamRecovery.Decision.Wait) return
+             if (lxRecovery == LxStreamRecovery.Decision.Unrelated && active != null &&
+                 retryStaleMeloxLink(active, error)) return
+@@ -935,9 +938,10 @@
+     private fun prefetchFollowing(active: ExoPlayer) {
+         prefetchJob?.cancel()
+         prefetchJob = null
+-        val current = active.currentMediaItemIndex
+-        if (!active.isPlaying || current !in 0 until active.mediaItemCount) return
+-        val next = (current + 1).takeIf { it < active.mediaItemCount }?.let(active::getMediaItemAt) ?: return
++        if (!active.isPlaying || active.repeatMode == Player.REPEAT_MODE_ONE) return
++        val nextIndex = active.nextMediaItemIndex
++        if (nextIndex == C.INDEX_UNSET || nextIndex == active.currentMediaItemIndex) return
++        val next = active.getMediaItemAt(nextIndex)
+         val network = getSystemService(android.net.ConnectivityManager::class.java) ?: return
+         if (network.isActiveNetworkMetered || !MeloXNetworkAvailability.isOnline(this)) return
+         val currentItem = active.currentMediaItem
+@@ -950,7 +954,15 @@
+             ) return@launch
+             withContext(Dispatchers.IO) {
+                 try {
+-                    mediaPrefetcher.cache(next) { !network.isActiveNetworkMetered }
++                    val configuration = next.localConfiguration ?: return@withContext
++                    val uri = configuration.uri
++                    if (NeteasePlaybackResolver.isLxPlaybackLocator(uri)) {
++                        val startedAt = SystemClock.elapsedRealtime()
++                        playbackResolver.resolveDataSpec(DataSpec.Builder().setUri(uri).build(), MediaReadPurpose.Prefetch)
++                        Log.d(TAG, "Next playback URL prepared elapsedMs=${SystemClock.elapsedRealtime() - startedAt}")
++                    } else {
++                        mediaPrefetcher.cache(next) { !network.isActiveNetworkMetered }
++                    }
+                 } catch (cancelled: CancellationException) {
+                     throw cancelled
+                 } catch (error: Exception) {
+@@ -1994,6 +2006,7 @@
+     private fun recoverLxStream(
+         active: ExoPlayer,
+         waitForResolution: Boolean = false,
++        resolutionTimeout: Boolean = false,
+     ): LxStreamRecovery.Decision {
+         if (!::playbackResolver.isInitialized || !active.playWhenReady ||
+             !MeloXNetworkAvailability.isOnline(this)) return LxStreamRecovery.Decision.Unrelated
+@@ -2002,10 +2015,13 @@
+         val recovery = playbackResolver.lxRecovery
+         val identity = uri.toString()
+         val decision = when {
++            resolutionTimeout -> recovery.retryResolutionTimeout(identity)
+             waitForResolution -> recovery.bufferingTimedOut(identity, STALL_BUFFERING_TIMEOUT_MS)
+             else -> recovery.fail(identity)
+         }
+         if (decision == LxStreamRecovery.Decision.Retry) {
++            Log.i(TAG, "LX reopening playback resolutionTimeout=$resolutionTimeout screenInteractive=$screenInteractive " +
++                "positionMs=${active.currentPosition}")
+             val index = active.currentMediaItemIndex
+             val entry = item.mediaMetadata.extras?.getString(PlaybackCommands.QUEUE_ENTRY_ID_KEY)
+             handler.post {
+@@ -4445,6 +4461,7 @@
+     private val defaultPolicy: LoadErrorHandlingPolicy = DefaultLoadErrorHandlingPolicy(),
+ ) : LoadErrorHandlingPolicy {
+     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
++        if (hasLxResolutionTimeout(loadErrorInfo.exception)) return C.TIME_UNSET
+         val staleLink = hasStaleLinkCause(loadErrorInfo.exception)
+         val dataSpec = loadErrorInfo.loadEventInfo.dataSpec
+         // Send an expired LX link to the service immediately so it can reopen at the same position.
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
+@@ -640,7 +640,7 @@
+             "netease:v$PLAYBACK_CACHE_VERSION:$songId:${quality.apiLevel}:" +
+                 "${cookieHeader.hashCode().toUInt().toString(16)}:${sourceIdentity.hashCode().toUInt().toString(16)}"
+
+-        private fun isLxPlaybackLocator(uri: Uri): Boolean {
++        internal fun isLxPlaybackLocator(uri: Uri): Boolean {
+             if (isSongUri(uri)) return true
+             if (!ProviderPlaybackResolver.isProviderTrackUri(uri)) return false
+             val source = uri.pathSegments.firstOrNull()?.let(com.lladlam.melox.core.music.model.SourceId::parse)

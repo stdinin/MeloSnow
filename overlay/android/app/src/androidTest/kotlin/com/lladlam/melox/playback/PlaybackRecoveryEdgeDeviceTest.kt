@@ -127,6 +127,21 @@ class PlaybackRecoveryEdgeDeviceTest {
         }
     }
 
+    @Test fun slowPreferredResolverDoesNotBlockPlayableBackup() = scenario {
+        registerSlowResolver()
+        val started = SystemClock.elapsedRealtime()
+        try {
+            start(listOf(lxItem()))
+            await("backup PCM before the preferred resolver timeout", 5_500L) {
+                state().let { it.playing && it.position > 0 && pcmBuffers.get() > 0 }
+            }
+            check(events().map { it.path } == listOf("delayed.wav", "next.wav"))
+            Log.i(TAG, "PASS slow LX resolver backup elapsedMs=${SystemClock.elapsedRealtime() - started}")
+        } finally {
+            request("release-delayed")
+        }
+    }
+
     private fun scenario(run: Scenario.() -> Unit) {
         val port = InstrumentationRegistry.getArguments().getString("playbackFixturePort")?.toIntOrNull()
             ?: error("Run with the loopback playback fixture and playbackFixturePort argument")
@@ -185,6 +200,21 @@ class PlaybackRecoveryEdgeDeviceTest {
             ThirdPartyMusicSourceConsentStore.accept(context)
             sources += install("QA primary", "'$origin/gone-' + ++requests + '.wav'")
             sources += install("QA backup", "'$origin/$backup'")
+        }
+
+        fun registerSlowResolver() {
+            ThirdPartyMusicSourceConsentStore.accept(context)
+            sources += LxUserSourceStore.import(context, """
+                /**
+                 * @name QA preferred
+                 * @version 1
+                 */
+                lx.on('request', () => new Promise(resolve => {
+                    lx.request('$origin/delayed.wav', { method: 'get' }, () => resolve(null));
+                }));
+                lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } });
+            """.trimIndent()).id
+            sources += install("QA backup", "'$origin/next.wav'")
         }
 
         private fun install(name: String, fixtureUrl: String): String = LxUserSourceStore.import(context, """
