@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [qa/lx-auto-source-recovery-emulator]
+    branches: [qa/lx-auto-source-recovery-emulator, feat/olbyine-playback-fastpath]
 permissions:
   contents: read
 jobs:
@@ -104,6 +104,13 @@ jobs:
           }
 
           failed=0
+          if run_instrumentation 90 '1 test' /tmp/lx-concurrent-action.log \
+              com.lladlam.melox.core.provider.lxuser.LxConcurrentActionInteropTest; then
+            record concurrent-lx-action pass
+          else
+            record concurrent-lx-action fail
+            failed=1
+          fi
           playback_tests=com.lladlam.melox.playback
           if run_instrumentation 120 '1 test' /tmp/lx-instrumentation.log \
               "$playback_tests.LxPlaybackDeviceTest#media3RestartsAtTheSamePositionWithAnotherLxScriptAfterTwoExpiredLinks"; then
@@ -187,6 +194,7 @@ jobs:
           path: |
             /tmp/lx-emulator.log
             /tmp/lx-instrumentation.log
+            /tmp/lx-concurrent-action.log
             /tmp/lx-playback-stability.log
             /tmp/lx-playback-http.log
             /tmp/lx-playback-guest.log

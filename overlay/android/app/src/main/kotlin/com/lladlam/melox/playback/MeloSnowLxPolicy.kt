@@ -86,6 +86,7 @@ internal data class LxRequestKey(
     val quality: AudioQualityTier,
     val scripts: String,
     val recovery: LxRecoveryPlan = LxRecoveryPlan.Initial,
+    val allowCrossPlatform: Boolean = true,
 )
 
 /** Small bounded negative cache. Never persist signed URLs or wall-clock timestamps. */
