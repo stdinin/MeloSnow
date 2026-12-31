@@ -1,0 +1,192 @@
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -506,11 +506,13 @@
+     // Java port used by the upstream Sonify project). GPL-3.0-compatible dependency.
+     implementation("me.tatarka.google.material:material-color-utilities:0.1.2")
+ 
+-    implementation("androidx.media3:media3-common:1.10.1")
+-    implementation("androidx.media3:media3-datasource:1.10.1")
+-    implementation("androidx.media3:media3-datasource-okhttp:1.10.1")
+-    implementation("androidx.media3:media3-exoplayer:1.10.1")
+-    implementation("androidx.media3:media3-session:1.10.1")
++    val media3Version = "1.11.2"
++    implementation("androidx.media3:media3-common:$media3Version")
++    implementation("androidx.media3:media3-datasource:$media3Version")
++    implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
++    implementation("androidx.media3:media3-exoplayer:$media3Version")
++    implementation("androidx.media3:media3-inspector:$media3Version")
++    implementation("androidx.media3:media3-session:$media3Version")
+     // Prebuilt Media3 FFmpeg audio decoder by Jellyfin (GPL-3.0); software FLAC fallback
+     // for devices whose platform FLAC decoder is broken (QtiFlacDecoderWorkaround).
+     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
+@@ -208,6 +208,7 @@
+     private var reopeningLxStream = false
+     private var startupPending = true
+     private val startupBuffer = StartupBufferProgress()
++    private val offloadStartup = AudioOffloadStartupGuard()
+     private var startupBackup: Job? = null
+     private var preparedStartupBackup: LxStreamRecovery.Backup? = null
+     private var currentAudioOffloaded = false
+@@ -689,6 +690,7 @@
+                 scheduleStallWatchdog()
+             } else {
+                 bufferingStartedAtRealtimeMs = 0L
++                offloadStartup.reset()
+                 if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                     cancelStallWatchdog()
+                 }
+@@ -1341,7 +1343,7 @@
+ 
+     private fun startPlaylistAnalysis(source: MusicSource, playlistId: String) {
+         if (playlistAnalysisJob?.isActive == true) return
+-        if (player?.isPlaying != true) {
++        if (!isPlaybackOngoing() && player?.hasActivePlaybackRequest() != true) {
+             val notification = buildPlaylistAnalysisNotification()
+             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                 startForeground(
+@@ -1408,16 +1410,12 @@
+                 postPlaylistAnalysisNotification(completed = true)
+             }
+             withContext(Dispatchers.Main.immediate) {
+-            if (analysisForegroundStarted && player?.isPlaying != true) {
+-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+-                    stopForeground(Service.STOP_FOREGROUND_DETACH)
+-                } else {
+-                    @Suppress("DEPRECATION")
+-                    stopForeground(false)
+-                }
+-                analysisForegroundStarted = false
+-            }
+-            playlistAnalysisJob = null
++                if (analysisForegroundStarted) {
++                    // Media3 owns the foreground once a playback notification takes over.
++                    if (!isPlaybackOngoing()) stopForeground(Service.STOP_FOREGROUND_DETACH)
++                    analysisForegroundStarted = false
++                }
++                playlistAnalysisJob = null
+             }
+         }
+     }
+@@ -1706,11 +1704,16 @@
+                 private var firstAudioBuffer = true
+ 
+                 override fun handleBuffer(buffer: java.nio.ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+-                    if (firstAudioBuffer && buffer.hasRemaining()) {
+-                        firstAudioBuffer = false
+-                        Log.d(TAG, "First audio buffer ptsUs=$presentationTimeUs bytes=${buffer.remaining()} primaryDeck=$observesSession")
++                    if (!firstAudioBuffer || !buffer.hasRemaining()) {
++                        return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+                     }
+-                    return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
++                    firstAudioBuffer = false
++                    val initialPosition = buffer.position()
++                    val requestedBytes = buffer.remaining()
++                    val consumed = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
++                    Log.d(TAG, "First audio buffer ptsUs=$presentationTimeUs bytes=$requestedBytes " +
++                        "consumedBytes=${buffer.position() - initialPosition} accepted=$consumed primaryDeck=$observesSession")
++                    return consumed
+                 }
+                 override fun setVolume(volume: Float) {
+                     super.setVolume(level.rendererVolume(volume))
+@@ -1720,8 +1723,8 @@
+                     super.setVolume(level.envelopeGain(payload as Float))
+                 }
+ 
+-                override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+-                    super.configure(inputFormat, specifiedBufferSize, outputChannels)
++                override fun configure(config: AudioSink.AudioSinkConfig) {
++                    super.configure(config)
+                     firstAudioBuffer = true
+                     mixEqualizer.markStreamBoundary()
+                 }
+@@ -1877,9 +1880,11 @@
+                             override fun onSleepingForOffloadChanged(isSleepingForOffload: Boolean) {
+                                 sleepingForOffload = isSleepingForOffload
+                                 Log.i(TAG, "Audio offload sleeping=$isSleepingForOffload")
+-                                if (isSleepingForOffload) {
++                                val active = player
++                                val buffering = active?.playbackState == Player.STATE_BUFFERING && active.playWhenReady
++                                if (isSleepingForOffload && !buffering) {
+                                     cancelStallWatchdog()
+-                                } else if (screenInteractive && player?.playWhenReady == true) {
++                                } else if (buffering || (screenInteractive && active?.playWhenReady == true)) {
+                                     lastObservedPlayingPosMs = C.TIME_UNSET
+                                     lastObservedPlayingAdvanceAtMs = SystemClock.elapsedRealtime()
+                                     scheduleStallWatchdog()
+@@ -1904,29 +1909,30 @@
+ 
+     private fun resetStartupBuffer() {
+         startupBuffer.reset()
++        offloadStartup.reset()
+         startupBackup?.cancel()
+         startupBackup = null
+         preparedStartupBackup = null
+     }
+ 
+     private fun monitorStartupBuffer(active: ExoPlayer, now: Long): Boolean {
+-        if (!startupPending || !::playbackResolver.isInitialized ||
+-            active.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return false
++        val canStart = active.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
++        val bufferedMs = active.totalBufferedDuration
++        val enoughForPcm = bufferedMs / active.playbackParameters.speed >= STARTUP_SWITCH_DELAY_MS
++        val waitingForOffload = canStart && enoughForPcm && currentAudioOffloaded && audioOffloadAllowed == true
++        if (offloadStartup.shouldBypass(now, waitingForOffload)) {
++            offloadBypassedMediaId = active.currentMediaItem?.mediaId
++            syncAudioOffloadPolicy(active)
++            offloadStartup.reset()
++            Log.w(TAG, "Switching stalled audio offload to PCM posMs=${active.currentPosition} bufferedMs=$bufferedMs")
++            return true
++        }
++        if (!startupPending || !canStart || !::playbackResolver.isInitialized) return false
+         val uri = active.currentMediaItem?.localConfiguration?.uri ?: return false
+         val recovery = playbackResolver.lxRecovery
+         val backup = recovery.backup(uri.toString()) ?: return false
+-        val bufferedMs = active.totalBufferedDuration
+         val stalledMs = startupBuffer.observe(backup, now, bufferedMs)
+         if (stalledMs < STARTUP_BACKUP_DELAY_MS || !MeloXNetworkAvailability.isOnline(this)) return false
+-        val speed = active.playbackParameters.speed
+-        if (currentAudioOffloaded && audioOffloadAllowed == true &&
+-            bufferedMs / speed >= STARTUP_SWITCH_DELAY_MS) {
+-            offloadBypassedMediaId = active.currentMediaItem?.mediaId
+-            syncAudioOffloadPolicy(active)
+-            startupBuffer.reset()
+-            Log.w(TAG, "Startup switching to PCM posMs=${active.currentPosition} bufferedMs=$bufferedMs stalledMs=$stalledMs")
+-            return true
+-        }
+         if (startupBackup == null) {
+             Log.i(TAG, "Startup preparing alternate posMs=${active.currentPosition} bufferedMs=$bufferedMs stalledMs=$stalledMs")
+             startupBackup = serviceScope.launch {
+@@ -3906,8 +3912,19 @@
+ 
+     override fun onTaskRemoved(rootIntent: Intent?) {
+         persistQueueIfEnabled(immediate = true)
++        val active = player
++        if (isPlaybackOngoing() && active?.hasActivePlaybackRequest() == true) {
++            if (active.playbackState == Player.STATE_BUFFERING) {
++                Log.i(TAG, "Keeping foreground playback service while buffering")
++            }
++            return
++        }
+         super.onTaskRemoved(rootIntent)
+     }
++
++    private fun Player.hasActivePlaybackRequest(): Boolean = playWhenReady &&
++        (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY)
++
+ 
+     private fun persistQueueIfEnabled(immediate: Boolean = false) {
+         if (!MeloXSettingsPreferences.boolean(this, "playback_save_queue", true)) return
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/audio/MediaStreamDurationProbe.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/audio/MediaStreamDurationProbe.kt
+@@ -4,8 +4,8 @@
+ import androidx.media3.common.MediaItem
+ import androidx.media3.common.util.UnstableApi
+ import androidx.media3.datasource.okhttp.OkHttpDataSource
+-import androidx.media3.exoplayer.MetadataRetriever
+ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
++import androidx.media3.inspector.MetadataRetriever
+ import com.lladlam.melox.core.network.MeloXHttpClient
+ import java.util.concurrent.ExecutionException
+ import java.util.concurrent.TimeUnit
