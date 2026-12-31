@@ -41,6 +41,7 @@ internal class LxStreamRecovery(private val elapsedMs: () -> Long = { System.nan
         val stream: LxOpenedStream? = null,
         val openedAtMs: Long? = null,
         val backup: Backup? = null,
+        val resolutionRetried: Boolean = false,
     )
 
     private val entries = object : LinkedHashMap<String, Entry>(64, .75f, true) {
@@ -98,11 +99,11 @@ internal class LxStreamRecovery(private val elapsedMs: () -> Long = { System.nan
             entries.remove(uri)
         } else {
             val previous = entries[uri]
-            val openedAt = previous?.openedAtMs ?: elapsedMs()
+            val openedAt = previous?.openedAtMs?.takeIf { previous.stream == stream } ?: elapsedMs()
             val backup = if (plan.attempts == 0 && stream != null) {
                 previous?.backup?.takeIf { previous.stream == stream } ?: Backup(plan.next(stream))
             } else null
-            entries[uri] = Entry(plan, stream, openedAt, backup)
+            entries[uri] = Entry(plan, stream, openedAt, backup, previous?.resolutionRetried == true)
         }
         return true
     }
@@ -128,7 +129,16 @@ internal class LxStreamRecovery(private val elapsedMs: () -> Long = { System.nan
         val entry = entries[uri] ?: return Decision.Unrelated
         if (entry.plan.attempts >= LxRecoveryPlan.Limit) return Decision.Exhausted
         if (entry.openedAtMs == null) return Decision.Wait
-        entries[uri] = Entry(entry.plan.next(entry.stream))
+        entries[uri] = Entry(entry.plan.next(entry.stream), resolutionRetried = entry.resolutionRetried)
+        return Decision.Retry
+    }
+
+    @Synchronized fun retryResolutionTimeout(uri: String): Decision {
+        val entry = entries[uri] ?: Entry(LxRecoveryPlan.Initial)
+        if (entry.resolutionRetried) return Decision.Exhausted
+        // A timeout can occur before any media URL is opened. Keep the stream
+        // recovery budget separate and allow one fresh resolve for this visit.
+        entries[uri] = entry.copy(resolutionRetried = true)
         return Decision.Retry
     }
 
