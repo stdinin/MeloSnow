@@ -40,6 +40,7 @@ internal class LxStreamRecovery(private val elapsedMs: () -> Long = { System.nan
         val plan: LxRecoveryPlan,
         val stream: LxOpenedStream? = null,
         val openedAtMs: Long? = null,
+        val backup: Backup? = null,
     )
 
     private val entries = object : LinkedHashMap<String, Entry>(64, .75f, true) {
@@ -56,6 +57,16 @@ internal class LxStreamRecovery(private val elapsedMs: () -> Long = { System.nan
     }
 
     private val resolving = mutableMapOf<String, PendingResolution>()
+
+    class Backup internal constructor(internal val plan: LxRecoveryPlan)
+
+    /** Preparing a candidate does not spend a retry or retire the playing URL. */
+    @Synchronized fun backup(uri: String): Backup? = entries[uri]?.backup
+
+    @Synchronized fun useBackup(uri: String, backup: Backup): Decision {
+        if (entries[uri]?.backup !== backup || lookup(uri) != Lookup.Idle) return Decision.Wait
+        return fail(uri)
+    }
 
     enum class Decision { Retry, Wait, Exhausted, Unrelated }
     enum class Lookup { Idle, Pending, TimedOut }
@@ -86,8 +97,12 @@ internal class LxStreamRecovery(private val elapsedMs: () -> Long = { System.nan
         if (stream == null && plan == LxRecoveryPlan.Initial) {
             entries.remove(uri)
         } else {
-            val openedAt = entries[uri]?.openedAtMs ?: elapsedMs()
-            entries[uri] = Entry(plan, stream, openedAtMs = openedAt)
+            val previous = entries[uri]
+            val openedAt = previous?.openedAtMs ?: elapsedMs()
+            val backup = if (plan.attempts == 0 && stream != null) {
+                previous?.backup?.takeIf { previous.stream == stream } ?: Backup(plan.next(stream))
+            } else null
+            entries[uri] = Entry(plan, stream, openedAt, backup)
         }
         return true
     }

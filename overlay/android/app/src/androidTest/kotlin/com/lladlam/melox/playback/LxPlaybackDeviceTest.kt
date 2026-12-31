@@ -110,6 +110,39 @@ class LxPlaybackDeviceTest {
         }
     }
 
+    @Test fun preparesAlternateWithoutReplacingTheCurrentAddressUntilRecoveryCommits() {
+        val context = app
+        check(LxUserSourceStore.list(context).isEmpty())
+        val script = LxUserSourceStore.import(context, """
+            /**
+             * @name QA recovery warmup
+             * @version 1
+             */
+            let calls = 0;
+            lx.on("request", () => 'https://qa.invalid/take-' + (++calls) + '.wav');
+            lx.send("inited", { sources: { wy: {
+                type: "music", actions: ["musicUrl"], qualitys: ["128k"]
+            } } });
+        """.trimIndent())
+        val resolver = NeteasePlaybackResolver(
+            thirdPartySourcesEnabled = { true },
+            lxUserPlayback = LxUserPlaybackResolver(context) { true },
+            resolveNativeSource = { _, quality -> fixturePlayback("native", quality) },
+        )
+        val uri = NeteasePlaybackResolver.uriForSong(1, MusicQuality.Standard)
+        val spec = DataSpec(uri)
+        try {
+            assertEquals("https://qa.invalid/take-1.wav", resolver.resolveDataSpec(spec).uri.toString())
+            val backup = requireNotNull(resolver.lxRecovery.backup(uri.toString()))
+            assertTrue(resolver.prepareLxRecovery(uri, backup.plan))
+            assertEquals("https://qa.invalid/take-1.wav", resolver.resolveDataSpec(spec).uri.toString())
+            assertEquals(LxStreamRecovery.Decision.Retry, resolver.lxRecovery.useBackup(uri.toString(), backup))
+            assertEquals("https://qa.invalid/take-2.wav", resolver.resolveDataSpec(spec).uri.toString())
+        } finally {
+            LxUserSourceStore.remove(context, script.id)
+        }
+    }
+
     @Test fun media3PlaysSyntheticWavViaTheAppResolverAndSupportsQueueControls() {
         val context = app
         val wav = File.createTempFile("melosnow-playback-", ".wav", context.cacheDir)

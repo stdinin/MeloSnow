@@ -1,0 +1,456 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
+@@ -76,6 +76,12 @@
+ 
+     internal val lxRecovery = LxStreamRecovery()
+ 
++    /** Resolve only the address; the actual playback visit still owns quality and stream state. */
++    internal fun prepareLxRecovery(uri: Uri, plan: LxRecoveryPlan): Boolean {
++        val resolved = resolveDataSpec(DataSpec(uri), MediaReadPurpose.RecoveryWarmup, null, plan)
++        return resolved.uri.scheme in setOf("https", "http") && plan.allowsUrl(resolved.uri.toString())
++    }
++
+     internal fun recordLxStream(resolution: LxStreamRecovery.Resolution?, stream: LxOpenedStream?) {
+         if (resolution != null && !lxRecovery.opened(resolution, stream)) throw IOException("Playback source was superseded")
+     }
+@@ -188,6 +194,7 @@
+         fallbackRequest: CrossProviderFallbackRequest?,
+         cookieHeader: String = cookieProvider(),
+         recovery: LxRecoveryPlan = LxRecoveryPlan.Initial,
++        warmup: Boolean = false,
+     ): ResolvedRequest {
+         localSourceProvider(songId)?.let { return ResolvedRequest(it, report = PlaybackAudioReport(local = true)) }
+         if (!providerPlaybackEnabled(MusicSource.Netease)) throw IOException("网易云播放接口暂不可用")
+@@ -273,7 +280,7 @@
+             resolved
+         } catch (error: Throwable) {
+             synchronized(cacheLock) {
+-                if (inFlight[key] === pending && error.blocksPlaybackSource()) {
++                if (!warmup && inFlight[key] === pending && error.blocksPlaybackSource()) {
+                     recentFailures[key] = RecentFailure(error, System.currentTimeMillis())
+                 }
+                 pending.completeExceptionally(error)
+@@ -309,12 +316,13 @@
+         dataSpec: DataSpec,
+         purpose: MediaReadPurpose,
+         resolution: LxStreamRecovery.Resolution?,
++        recoveryPlan: LxRecoveryPlan = resolution?.plan ?: LxRecoveryPlan.Initial,
+     ): DataSpec {
+         val uri = dataSpec.uri
+         if (ProviderPlaybackResolver.isProviderTrackUri(uri)) {
+             val delegate = providerDelegate()
+                 ?: throw IOException("MeloX provider playback runtime is not initialized")
+-            return delegate.resolveDataSpec(dataSpec, purpose, resolution)
++            return delegate.resolveDataSpec(dataSpec, purpose, resolution, recoveryPlan)
+         }
+         if (uri.scheme != MELOX_SCHEME || uri.host != SONG_HOST) {
+             return dataSpec
+@@ -327,8 +335,10 @@
+         }
+         val currentCookieHeader = cookieProvider()
+         val fallbackRequest = fallbackRequest(uri, songId, requestedQuality)
+-        val recovery = resolution?.plan ?: LxRecoveryPlan.Initial
+-        val resolved = resolveSongRequest(songId, requestedQuality, fallbackRequest, currentCookieHeader, recovery)
++        val resolved = resolveSongRequest(
++            songId, requestedQuality, fallbackRequest, currentCookieHeader, recoveryPlan,
++            warmup = purpose == MediaReadPurpose.RecoveryWarmup,
++        )
+         resolved.nativeMediaCurrent?.let { NativeMediaRequest(it).verify() }
+         Log.i(TAG, "Audio route: purpose=$purpose song=$songId requested=${requestedQuality.apiLevel} actual=${resolved.report.actual?.apiLevel}")
+         // The cache and in-flight future hold immutable facts. Binding them to a queue entry
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
+@@ -112,13 +112,14 @@
+         dataSpec: DataSpec,
+         purpose: MediaReadPurpose,
+         resolution: LxStreamRecovery.Resolution?,
++        recoveryPlan: LxRecoveryPlan = resolution?.plan ?: LxRecoveryPlan.Initial,
+     ): DataSpec {
+         val uri = dataSpec.uri
+         if (uri.scheme != MeloXScheme) return dataSpec
+         if (uri.host == LegacySongHost) return neteaseResolver.resolveDataSpec(dataSpec, purpose)
+         if (uri.host != ProviderTrackHost) return dataSpec
+         val dynamicSource = uri.pathSegments.firstOrNull()?.let(SourceId::parse)?.takeIf { it.builtIn == null }
+-        if (dynamicSource == LxMiguCatalog.source) return resolveMigu(dataSpec, purpose, resolution)
++        if (dynamicSource == LxMiguCatalog.source) return resolveMigu(dataSpec, purpose, resolution, recoveryPlan)
+         if (dynamicSource != null) return resolveDynamicRequest(dataSpec, dynamicSource, purpose)
+         val legacy = parseSource(uri)
+         val replacement = legacy?.let { ProviderPlaybackRuntime.legacyPlugin(SourceId.fromBuiltIn(it)) }
+@@ -148,7 +149,7 @@
+                 }
+             }
+         }
+-        val resolved = resolveProviderRequest(uri, purpose, resolution)
++        val resolved = resolveProviderRequest(uri, purpose, resolution, recoveryPlan)
+         return dataSpec.buildUpon()
+             .setUri(resolved.uri)
+             .setHttpRequestHeaders(MeloSnowLxPolicy.mediaHeaders(
+@@ -279,6 +280,7 @@
+         dataSpec: DataSpec,
+         purpose: MediaReadPurpose,
+         resolution: LxStreamRecovery.Resolution?,
++        recovery: LxRecoveryPlan,
+     ): DataSpec {
+         val uri = dataSpec.uri
+         val value = uri.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() } ?: throw IOException("缺少咪咕歌曲 ID")
+@@ -290,7 +292,6 @@
+         }
+         MeloSnowLxPolicy.requireConsent(thirdPartySourcesEnabled(), thirdPartyOnlyForMembership())
+         val quality = currentQuality(uri, purpose)
+-        val recovery = resolution?.plan ?: LxRecoveryPlan.Initial
+         val key = ResolveKey(uri.toString(), "", quality, fallbackIdentity(), recovery)
+         val opened = resolvedUris.getOrResolve(key) {
+             val raw = uri.getQueryParameter("standardTrack") ?: throw IOException("缺少咪咕曲目信息")
+@@ -457,6 +458,7 @@
+         uri: Uri,
+         purpose: MediaReadPurpose = MediaReadPurpose.Prefetch,
+         playbackResolution: LxStreamRecovery.Resolution? = null,
++        recovery: LxRecoveryPlan = playbackResolution?.plan ?: LxRecoveryPlan.Initial,
+     ): ResolvedRequest {
+         val source = parseSource(uri)
+             ?: throw IOException("Invalid MeloX provider source: $uri")
+@@ -477,7 +479,6 @@
+             throw IOException("${source.displayName} 播放接口已由远程兼容性配置临时关闭")
+         }
+         val quality = currentQuality(uri, purpose)
+-        val recovery = playbackResolution?.plan ?: LxRecoveryPlan.Initial
+         val key = ResolveKey(uri.toString(), authKeyProvider(source), quality, fallbackIdentity(), recovery)
+         val opened = resolvedUris.getOrResolve(key) resolve@{
+             val track = MusicTrack(
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/MediaReadPurpose.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/MediaReadPurpose.kt
+@@ -5,7 +5,7 @@
+ 
+ /** Purpose travels with the source, never in a signed URL or a global mutable setting. */
+ internal enum class MediaReadPurpose {
+-    Playback, Prefetch, Analysis;
++    Playback, Prefetch, Analysis, RecoveryWarmup;
+ 
+     val publishesQuality: Boolean get() = this == Playback
+ 
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/PluginMediaDataSource.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/PluginMediaDataSource.kt
+@@ -1,6 +1,8 @@
+ package com.lladlam.melox.playback
+ 
+ import android.net.Uri
++import android.os.SystemClock
++import android.util.Log
+ import androidx.media3.common.util.UnstableApi
+ import androidx.media3.datasource.DataSource
+ import androidx.media3.datasource.DataSpec
+@@ -131,10 +133,15 @@
+     private val listeners = mutableListOf<TransferListener>()
+     private var delegate: DataSource? = null
+     private var native: NativeMediaRequest? = null
++    private var mediaOpenedAtMs: Long? = null
+     override fun addTransferListener(transferListener: TransferListener) { listeners.add(transferListener) }
+     override fun open(dataSpec: DataSpec): Long {
+         check(delegate == null)
+-        val resolved = routes.resolver.resolveDataSpec(dataSpec)
++        val startedAt = SystemClock.elapsedRealtime()
++        val resolver = routes.resolver
++        val resolved = resolver.resolveDataSpec(dataSpec)
++        val resolvedAt = SystemClock.elapsedRealtime()
++        val trace = resolver is NeteasePlaybackResolver && resolved.uri.scheme in setOf("http", "https")
+         native = resolved.customData as? NativeMediaRequest
+         val guarded = bypassResolvedMediaCache(resolved.customData) || bypassMediaCache(dataSpec.uri)
+         return try {
+@@ -142,14 +149,29 @@
+             val source = routes.createRoute(guarded)
+             delegate = source
+             listeners.forEach(source::addTransferListener)
+-            source.open(resolved).also { native?.verify() }
++            source.open(resolved).also { length ->
++                native?.verify()
++                if (trace) {
++                    val openedAt = SystemClock.elapsedRealtime()
++                    mediaOpenedAtMs = openedAt
++                    Log.d("MeloXPlayback", "Media opened resolveMs=${resolvedAt - startedAt} " +
++                        "openMs=${openedAt - resolvedAt} offset=${dataSpec.position} length=$length " +
++                        "contentRange=${source.responseHeaders.keys.any { it.equals("Content-Range", ignoreCase = true) }}")
++                }
++            }
+         } catch (error: Throwable) { close(); throw error }
+     }
+     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+         val source = delegate ?: error("data source not opened")
+-        return native?.checked { source.read(buffer, offset, length) } ?: source.read(buffer, offset, length)
++        val bytes = native?.checked { source.read(buffer, offset, length) } ?: source.read(buffer, offset, length)
++        val openedAt = mediaOpenedAtMs
++        if (bytes > 0 && openedAt != null) {
++            mediaOpenedAtMs = null
++            Log.d("MeloXPlayback", "First media read afterMs=${SystemClock.elapsedRealtime() - openedAt} bytes=$bytes")
++        }
++        return bytes
+     }
+     override fun getUri(): Uri? = delegate?.uri?.let(routes.resolver::resolveReportedUri)
+     override fun getResponseHeaders(): Map<String, List<String>> = delegate?.responseHeaders.orEmpty()
+-    override fun close() { try { delegate?.close() } finally { delegate = null; native = null } }
++    override fun close() { try { delegate?.close() } finally { delegate = null; native = null; mediaOpenedAtMs = null } }
+ }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
+@@ -37,6 +37,7 @@
+ import androidx.media3.exoplayer.PlayerMessage
+ import androidx.media3.exoplayer.ExoPlayer
+ import androidx.media3.exoplayer.analytics.AnalyticsListener
++import androidx.media3.exoplayer.DecoderReuseEvaluation
+ import androidx.media3.exoplayer.Renderer
+ import androidx.media3.exoplayer.audio.AudioRendererEventListener
+ import androidx.media3.exoplayer.audio.AudioSink
+@@ -120,6 +121,7 @@
+ import kotlinx.coroutines.coroutineScope
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.runInterruptible
+ import kotlinx.coroutines.withContext
+ import kotlinx.coroutines.withTimeout
+ import kotlinx.coroutines.sync.Semaphore
+@@ -203,6 +205,12 @@
+     private var lastObservedPlayingAdvanceAtMs = 0L
+     private var lxRecoveryItemUri: android.net.Uri? = null
+     private var stallWatchdogScheduled = false
++    private var reopeningLxStream = false
++    private var startupPending = true
++    private val startupBuffer = StartupBufferProgress()
++    private var startupBackup: Job? = null
++    private var preparedStartupBackup: LxStreamRecovery.Backup? = null
++    private var currentAudioOffloaded = false
+     private val stallWatchdog = object : Runnable {
+         override fun run() {
+             stallWatchdogScheduled = false
+@@ -214,6 +222,10 @@
+                 Player.STATE_BUFFERING -> {
+                     if (bufferingStartedAtRealtimeMs == 0L) bufferingStartedAtRealtimeMs = now
+                     val elapsed = now - bufferingStartedAtRealtimeMs
++                    if (monitorStartupBuffer(active, now)) {
++                        scheduleStallWatchdog()
++                        return
++                    }
+                     if (elapsed >= STALL_BUFFERING_TIMEOUT_MS) {
+                         val recovery = recoverLxStream(active, waitForResolution = true)
+                         if (recovery != LxStreamRecovery.Decision.Wait) {
+@@ -605,6 +617,12 @@
+         }
+ 
+         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
++            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
++                if (!reopeningLxStream) resetStartupBuffer()
++                startupPending = player?.isPlaying != true
++                bufferingStartedAtRealtimeMs = 0L
++                Log.d(TAG, "Playback seek positionMs=${newPosition.positionMs}")
++            }
+             if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                 if (hasPreparedMix()) cancelPreparedMix(reason = "seek")
+                 // 跳转可能发生在两次定期保存之间，立即记录当前位置供下次启动恢复。
+@@ -625,6 +643,10 @@
+             // 与 STATE_READY 那条路径互补：无缝切歌（新歌已预加载、不经过 BUFFERING）
+             // 时 `onPlaybackStateChanged` 可能根本不触发，这里兜住。
+             if (isPlaying) {
++                if (player?.isPlaying == true) {
++                    startupPending = false
++                    resetStartupBuffer()
++                }
+                 player?.let(::markSongActuallyPlayed)
+                 player?.takeIf { it.isPlaying }?.let(::prefetchFollowing)
+                 // 真的出声了 ⇒ 之前那份失败报告不再适用于当前画面：角标收起，报告本身留给
+@@ -647,6 +669,7 @@
+                 }
+             } else {
+                 cancelStallWatchdog()
++                resetStartupBuffer()
+                 bufferingStartedAtRealtimeMs = 0L
+                 player?.takeIf { !it.playWhenReady }?.let(::persistQueuePositionIfEnabled)
+             }
+@@ -701,6 +724,9 @@
+ 
+         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+             val nextUri = mediaItem?.localConfiguration?.uri
++            resetStartupBuffer()
++            startupPending = player?.isPlaying != true
++            if (nextUri != lxRecoveryItemUri) currentAudioOffloaded = false
+             if (nextUri != lxRecoveryItemUri && ::playbackResolver.isInitialized) {
+                 lxRecoveryItemUri?.let { playbackResolver.lxRecovery.leave(it.toString()) }
+             }
+@@ -1677,6 +1703,15 @@
+                     .build(),
+             ), PlayerMessage.Target {
+                 private val level = AutoMixDeckGain()
++                private var firstAudioBuffer = true
++
++                override fun handleBuffer(buffer: java.nio.ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
++                    if (firstAudioBuffer && buffer.hasRemaining()) {
++                        firstAudioBuffer = false
++                        Log.d(TAG, "First audio buffer ptsUs=$presentationTimeUs bytes=${buffer.remaining()} primaryDeck=$observesSession")
++                    }
++                    return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
++                }
+                 override fun setVolume(volume: Float) {
+                     super.setVolume(level.rendererVolume(volume))
+                 }
+@@ -1687,6 +1722,7 @@
+ 
+                 override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+                     super.configure(inputFormat, specifiedBufferSize, outputChannels)
++                    firstAudioBuffer = true
+                     mixEqualizer.markStreamBoundary()
+                 }
+ 
+@@ -1696,6 +1732,7 @@
+                 }
+ 
+                 override fun flush() {
++                    firstAudioBuffer = true
+                     mixEqualizer.markStreamBoundary()
+                     super.flush()
+                 }
+@@ -1758,6 +1795,34 @@
+                     override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime,
+                                                  bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                         if (deck === player || deck === incomingPlayer) mixMeter?.underrun(elapsedSinceLastFeedMs)
++                    }
++
++                    override fun onAudioInputFormatChanged(
++                        eventTime: AnalyticsListener.EventTime,
++                        format: Format,
++                        decoderReuseEvaluation: DecoderReuseEvaluation?,
++                    ) {
++                        if (deck === player && eventTime.mediaPeriodId == eventTime.currentMediaPeriodId) {
++                            Log.d(TAG, "Audio input format mime=${format.sampleMimeType} sampleRate=${format.sampleRate}")
++                        }
++                    }
++
++                    override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, config: AudioSink.AudioTrackConfig) {
++                        if (deck !== player || eventTime.mediaPeriodId != eventTime.currentMediaPeriodId) return
++                        currentAudioOffloaded = config.offload
++                        Log.d(TAG, "Audio track initialized offload=${config.offload} encoding=${config.encoding}")
++                    }
++
++                    override fun onAudioTrackReleased(eventTime: AnalyticsListener.EventTime, config: AudioSink.AudioTrackConfig) {
++                        if (deck === player && eventTime.mediaPeriodId == eventTime.currentMediaPeriodId) {
++                            currentAudioOffloaded = false
++                        }
++                    }
++
++                    override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
++                        if (deck === player && eventTime.mediaPeriodId == eventTime.currentMediaPeriodId) {
++                            Log.i(TAG, "Audio output advancing posMs=${deck.currentPosition} bufferedMs=${deck.totalBufferedDuration}")
++                        }
+                     }
+ 
+                     override fun onLoadCanceled(
+@@ -1837,10 +1902,62 @@
+         return !bypassed && !MeloXCastAudioTap.needsPcmPipeline() && !MeloXPlaybackModePreferences.autoMix(this)
+     }
+ 
++    private fun resetStartupBuffer() {
++        startupBuffer.reset()
++        startupBackup?.cancel()
++        startupBackup = null
++        preparedStartupBackup = null
++    }
++
++    private fun monitorStartupBuffer(active: ExoPlayer, now: Long): Boolean {
++        if (!startupPending || !::playbackResolver.isInitialized ||
++            active.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return false
++        val uri = active.currentMediaItem?.localConfiguration?.uri ?: return false
++        val recovery = playbackResolver.lxRecovery
++        val backup = recovery.backup(uri.toString()) ?: return false
++        val bufferedMs = active.totalBufferedDuration
++        val stalledMs = startupBuffer.observe(backup, now, bufferedMs)
++        if (stalledMs < STARTUP_BACKUP_DELAY_MS || !MeloXNetworkAvailability.isOnline(this)) return false
++        val speed = active.playbackParameters.speed
++        if (currentAudioOffloaded && audioOffloadAllowed == true &&
++            bufferedMs / speed >= STARTUP_SWITCH_DELAY_MS) {
++            offloadBypassedMediaId = active.currentMediaItem?.mediaId
++            syncAudioOffloadPolicy(active)
++            startupBuffer.reset()
++            Log.w(TAG, "Startup switching to PCM posMs=${active.currentPosition} bufferedMs=$bufferedMs stalledMs=$stalledMs")
++            return true
++        }
++        if (startupBackup == null) {
++            Log.i(TAG, "Startup preparing alternate posMs=${active.currentPosition} bufferedMs=$bufferedMs stalledMs=$stalledMs")
++            startupBackup = serviceScope.launch {
++                try {
++                    val ready = runInterruptible(Dispatchers.IO) { playbackResolver.prepareLxRecovery(uri, backup.plan) }
++                    if (ready && recovery.backup(uri.toString()) == backup) preparedStartupBackup = backup
++                    Log.i(TAG, "Startup alternate resolved ready=$ready")
++                } catch (cancelled: CancellationException) {
++                    throw cancelled
++                } catch (error: Exception) {
++                    Log.d(TAG, "Startup alternate failed cause=${error.javaClass.simpleName}")
++                }
++            }
++        }
++        val prepared = preparedStartupBackup
++        if (stalledMs >= STARTUP_SWITCH_DELAY_MS && prepared == backup &&
++            recovery.useBackup(uri.toString(), backup) == LxStreamRecovery.Decision.Retry) {
++            Log.w(TAG, "Startup switching to alternate posMs=${active.currentPosition} bufferedMs=$bufferedMs stalledMs=$stalledMs")
++            resetStartupBuffer()
++            reopenPlaybackStream(active, active.currentMediaItemIndex, active.currentPosition)
++            return true
++        }
++        return false
++    }
++
+     private fun scheduleStallWatchdog() {
+         if (stallWatchdogScheduled) return
+         stallWatchdogScheduled = true
+-        handler.postDelayed(stallWatchdog, STALL_WATCHDOG_INTERVAL_MS)
++        val interval = if (player?.playbackState == Player.STATE_BUFFERING) STARTUP_SAMPLE_INTERVAL_MS
++            else STALL_WATCHDOG_INTERVAL_MS
++        handler.postDelayed(stallWatchdog, interval)
+     }
+ 
+     private fun cancelStallWatchdog() {
+@@ -1868,17 +1985,19 @@
+             error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+     }
+ 
+-    private fun recoverLxStream(active: ExoPlayer, waitForResolution: Boolean = false): LxStreamRecovery.Decision {
++    private fun recoverLxStream(
++        active: ExoPlayer,
++        waitForResolution: Boolean = false,
++    ): LxStreamRecovery.Decision {
+         if (!::playbackResolver.isInitialized || !active.playWhenReady ||
+             !MeloXNetworkAvailability.isOnline(this)) return LxStreamRecovery.Decision.Unrelated
+         val item = active.currentMediaItem ?: return LxStreamRecovery.Decision.Unrelated
+         val uri = item.localConfiguration?.uri ?: return LxStreamRecovery.Decision.Unrelated
+         val recovery = playbackResolver.lxRecovery
+         val identity = uri.toString()
+-        val decision = if (waitForResolution) {
+-            recovery.bufferingTimedOut(identity, STALL_BUFFERING_TIMEOUT_MS)
+-        } else {
+-            recovery.fail(identity)
++        val decision = when {
++            waitForResolution -> recovery.bufferingTimedOut(identity, STALL_BUFFERING_TIMEOUT_MS)
++            else -> recovery.fail(identity)
+         }
+         if (decision == LxStreamRecovery.Decision.Retry) {
+             val index = active.currentMediaItemIndex
+@@ -1888,7 +2007,13 @@
+                 if (player !== active || !active.playWhenReady || active.currentMediaItemIndex != index ||
+                     current?.localConfiguration?.uri != uri ||
+                     current.mediaMetadata.extras?.getString(PlaybackCommands.QUEUE_ENTRY_ID_KEY) != entry) return@post
+-                reopenPlaybackStream(active, index, active.currentPosition)
++                // The loader can join an in-progress warmup if the hard timeout won the race.
++                reopeningLxStream = true
++                try {
++                    reopenPlaybackStream(active, index, active.currentPosition)
++                } finally {
++                    reopeningLxStream = false
++                }
+             }
+         }
+         return decision
+@@ -4188,6 +4313,9 @@
+         const val ANALYSIS_NOTIFICATION_ID = 1004
+         const val STALL_WATCHDOG_INTERVAL_MS = 2_000L
+         const val STALL_BUFFERING_TIMEOUT_MS = 12_000L
++        const val STARTUP_SAMPLE_INTERVAL_MS = 1_000L
++        const val STARTUP_BACKUP_DELAY_MS = 2_000L
++        const val STARTUP_SWITCH_DELAY_MS = 3_000L
+         const val STALL_FROZEN_PLAYING_TIMEOUT_MS = 6_000L
+         const val MAX_STALL_RECOVERIES_PER_TRACK = 2
+     }
