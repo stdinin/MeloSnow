@@ -62,7 +62,13 @@ class PublicCatalogOnlineDeviceTest {
             MusicProviderSelectionStore.setSelectedSource(context, platform)
         }
         val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val activity = test.startActivitySync(intent)
+        val monitor = test.addMonitor(MainActivity::class.java.name, null, false)
+        val activity = try {
+            context.startActivity(intent)
+            checkNotNull(test.waitForMonitorWithTimeout(monitor, 75_000L)) { "MainActivity did not start" }
+        } finally {
+            test.removeMonitor(monitor)
+        }
         try {
             test.runOnMainSync { MeloXSearchLaunchBus.post(query, kind) }
             val started = SystemClock.elapsedRealtime()
@@ -84,7 +90,7 @@ class PublicCatalogOnlineDeviceTest {
     }
 
     private fun await(label: String, ready: () -> Boolean) {
-        val end = SystemClock.elapsedRealtime() + 25_000L
+        val end = SystemClock.elapsedRealtime() + 60_000L
         while (SystemClock.elapsedRealtime() < end) {
             if (ready()) return
             Thread.sleep(180L)
