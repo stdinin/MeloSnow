@@ -111,6 +111,8 @@ internal class LxKuwoCatalog(client: OkHttpClient, private val parse: (JSONObjec
             read(url)
         }
         val body = read(kwWindow("https://nplserver.kuwo.cn/pl.svc?op=getlistinfo&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&newver=1", page, size)
+            // Without the LX desktop version, Kuwo can report a positive total and omit public rows.
+            .addQueryParameter("vipver", "MUSIC_9.0.5.0_W1")
             .addQueryParameter("pid", pid).build())
         val tracks = kwTracks(body).mapNotNull(parse)
         val total = body.optLong("total", -1L).takeIf { it >= 0L }

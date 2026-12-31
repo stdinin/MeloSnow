@@ -589,6 +589,15 @@
          if (initialPlaylist.isMeloXLocal) {
              refreshPlaylist()
              return@LaunchedEffect
+@@ -3486,7 +3476,7 @@
+             //      不被调用 ⇒ loading 永远停在 true ⇒ 一直转圈（用户报「歌曲加载不出来」）。
+             detail = NeteasePlaylistDetail(summary = initialPlaylist, songs = providedSongs)
+             loading = false
+-        } else if (isAlbum || providerPlaylist != null) {
++        } else if (isAlbum || providerPlaylist != null || providerArtist != null) {
+             if (detail == null || !detailLoaded) refreshPlaylist()
+         } else {
+             if (detail == null) cache.loadPlaylistDetail(initialPlaylist.id)?.let {
 @@ -3513,7 +3503,7 @@
          }
      }

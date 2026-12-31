@@ -20,15 +20,17 @@ import org.junit.Test
 class PublicCatalogOnlineDeviceTest {
     private val test get() = InstrumentationRegistry.getInstrumentation()
 
-    @Test fun opensKugouArtistAndShowsWorks() = verify("周杰伦", MeloXSearchKind.Artists)
+    @Test fun opensKugouArtistAndShowsWorks() = verify(MusicSource.Kugou, "周杰伦", MeloXSearchKind.Artists)
 
-    @Test fun opensKugouPlaylistAndShowsTracks() = verify("轻音乐", MeloXSearchKind.Playlists)
+    @Test fun opensKugouPlaylistAndShowsTracks() = verify(MusicSource.Kugou, "轻音乐", MeloXSearchKind.Playlists)
 
-    private fun verify(query: String, kind: MeloXSearchKind) {
+    @Test fun opensKuwoPlaylistAndShowsTracks() = verify(MusicSource.Kuwo, "轻音乐", MeloXSearchKind.Playlists)
+
+    private fun verify(platform: MusicSource, query: String, kind: MeloXSearchKind) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("publicCatalogOnline") == "true")
         val context = test.targetContext
         check(context.packageName == "io.github.stdinin.melosnow.deviceqa")
-        val source = SourceId.fromBuiltIn(MusicSource.Kugou)
+        val source = SourceId.fromBuiltIn(platform)
         val registry = MeloXMusicProviders.create(context)
         val engine = LxUnifiedSearchEngine(registry)
         val (title, firstTrack) = runBlocking {
@@ -57,7 +59,7 @@ class PublicCatalogOnlineDeviceTest {
             MeloXSettingsPreferences.setBoolean(context, "appearance_picker_completed", true)
             MeloXRemoteConfigConsent.reject(context)
             MusicProviderSelectionStore.setUnifiedEnabled(context, false)
-            MusicProviderSelectionStore.setSelectedSource(context, MusicSource.Kugou)
+            MusicProviderSelectionStore.setSelectedSource(context, platform)
         }
         val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val activity = test.startActivitySync(intent)
@@ -75,7 +77,7 @@ class PublicCatalogOnlineDeviceTest {
             await("first track in collection detail") {
                 findText(test.uiAutomation.rootInActiveWindow, firstTrack.title) != null
             }
-            Log.i("PublicCatalogQA", "PASS kind=$kind viewMs=" + (SystemClock.elapsedRealtime() - started))
+            Log.i("PublicCatalogQA", "PASS source=${source.value} kind=$kind viewMs=" + (SystemClock.elapsedRealtime() - started))
         } finally {
             test.runOnMainSync { activity.finish() }
         }
