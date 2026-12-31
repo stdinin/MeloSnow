@@ -1,0 +1,756 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -413,19 +413,31 @@
+     val catalogSources = lxUnifiedCatalogSearchSources(unifiedSources)
+     val miguOnlySearch = lxMiguOnlyUnifiedSearch(selectedPlugin, unifiedEnabled, unifiedSources)
+     val unifiedCatalog = usesUnifiedCatalogSearch(selectedPlugin, unifiedEnabled, catalogSources, source)
+-
+-    val availableKinds = remember(source, providerCatalog, selectedPlugin, unifiedCatalog, miguOnlySearch) {
++    val collectionSources = lxCollectionSearchSources(source, unifiedEnabled, unifiedSources)
++    val playlistSources = remember(collectionSources, providerRegistry, pluginGeneration) {
++        collectionSources.filterTo(linkedSetOf()) { id ->
++            val provider = providerRegistry[id]
++            provider is CatalogSearchCapability && provider is PlaylistCapability
++        }
++    }
++    val artistSources = remember(collectionSources, providerRegistry, pluginGeneration) {
++        collectionSources.filterTo(linkedSetOf()) { id ->
++            val provider = providerRegistry[id]
++            provider is CatalogSearchCapability && provider is ArtistCapability
++        }
++    }
++
++    val availableKinds = remember(source, providerCatalog, selectedPlugin, unifiedCatalog, miguOnlySearch,
++        playlistSources, artistSources, MeloXSettingsRuntime.podcastsEnabled) {
+         if (selectedPlugin != null || miguOnlySearch) listOf(MeloXSearchKind.Songs)
+-        else if (source == MusicSource.Netease) {
+-            MeloXSearchKind.entries.filter { it != MeloXSearchKind.Podcasts || MeloXSettingsRuntime.podcastsEnabled }
+-        } else {
+-            buildList {
+-                add(MeloXSearchKind.Songs)
+-                if (providerCatalog != null || unifiedCatalog) {
+-                    add(MeloXSearchKind.Playlists)
+-                    add(MeloXSearchKind.Albums)
+-                    add(MeloXSearchKind.Artists)
+-                }
++        else MeloXSearchKind.entries.filter { candidate ->
++            when (candidate) {
++                MeloXSearchKind.Songs -> true
++                MeloXSearchKind.Playlists -> playlistSources.isNotEmpty()
++                MeloXSearchKind.Artists -> artistSources.isNotEmpty()
++                MeloXSearchKind.Albums -> source == MusicSource.Netease || providerCatalog != null || unifiedCatalog
++                MeloXSearchKind.Podcasts -> source == MusicSource.Netease && MeloXSettingsRuntime.podcastsEnabled
++                else -> source == MusicSource.Netease
+             }
+         }
+     }
+@@ -628,9 +640,9 @@
+     val scopeGeneration = if (songScope != null) pluginGeneration else 0L
+     var songs by rememberRetainedPageState(source) { mutableStateOf<List<SearchSong>>(emptyList()) }
+     var providerSongs by rememberRetainedPageState(source, songRoute, songScope, scopeGeneration) { mutableStateOf<List<MusicTrack>>(emptyList()) }
+-    var providerPlaylists by rememberRetainedPageState(source) { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
++    var providerPlaylists by rememberRetainedPageState(source, playlistSources, pluginGeneration) { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
+     var providerAlbums by rememberRetainedPageState(source) { mutableStateOf<List<MusicAlbumSummary>>(emptyList()) }
+-    var providerArtists by rememberRetainedPageState(source) { mutableStateOf<List<MusicArtistSummary>>(emptyList()) }
++    var providerArtists by rememberRetainedPageState(source, artistSources, pluginGeneration) { mutableStateOf<List<MusicArtistSummary>>(emptyList()) }
+     var providerRecommendations by rememberRetainedPageState(source) { mutableStateOf<List<MusicPlaylistSummary>>(emptyList()) }
+     var providerSearchPage by rememberRetainedPageState(source, kind, query, unifiedEnabled, unifiedSources, selectedPlugin, pluginGeneration) { mutableStateOf(1) }
+     var providerSearchHasMore by rememberRetainedPageState(source, kind, query, unifiedEnabled, songRoute, songScope, pluginGeneration, selectedPlugin) { mutableStateOf(false) }
+@@ -871,46 +883,34 @@
+
+             MeloXSearchKind.Playlists -> {
+                 songs = emptyList(); providerSongs = emptyList(); media = emptyList()
+-                if (unifiedCatalog) {
+-                    searchCatch("搜索失败") {
+-                        withContext(Dispatchers.IO) {
+-                            lxUnifiedEngine.searchPlaylists(
+-                                query = keyword,
+-                                sources = catalogSources,
+-                                page = providerSearchPage,
+-                                pageSizePerProvider = 20,
+-                                previous = lxUnifiedPagination,
+-                                onPartial = { partial ->
+-                                    withContext(Dispatchers.Main.immediate) {
+-                                        if (partial.items.isNotEmpty()) {
+-                                            providerPlaylists = partial.items.map { it.raw }
+-                                            providerSearchHasMore = partial.hasMore
+-                                            loading = false
+-                                        }
++                providerPlaylists = emptyList()
++                searchCatch("搜索失败") {
++                    withContext(Dispatchers.IO) {
++                        lxUnifiedEngine.searchPlaylists(
++                            query = keyword,
++                            sources = playlistSources,
++                            page = providerSearchPage,
++                            pageSizePerProvider = 20,
++                            previous = lxUnifiedPagination,
++                            onPartial = { partial ->
++                                withContext(Dispatchers.Main.immediate) {
++                                    if (partial.items.isNotEmpty()) {
++                                        providerPlaylists = partial.items.map { it.raw }
++                                        providerSearchHasMore = partial.hasMore
++                                        loading = false
+                                     }
+-                                },
+-                            )
+-                        }
+-                    }.onSuccess { result ->
+-                        providerPlaylists = result.items.map { it.raw }
+-                        lxUnifiedPagination = result.pagination
+-                        providerSearchHasMore = result.hasMore
+-                        if (result.allSourcesFailed) {
+-                            error = unifiedSearchUnavailable
+-                        }
+-                    }.onFailure { error = it.message ?: "搜索失败" }
+-                } else if (source == MusicSource.Netease) {
+-                    searchCatch("搜索失败") { universal.searchMedia(keyword, kind) }
+-                        .onSuccess { media = it }
+-                        .onFailure { error = it.message ?: "搜索失败" }
+-                } else {
+-                    val capability = providerCatalog
+-                    if (capability == null || currentProvider !is PlaylistCapability) error = "${source.displayName} 当前没有可用的歌单详情能力"
+-                    else searchCatch("搜索失败") {
+-                        withContext(Dispatchers.IO) { capability.searchPlaylists(keyword, page = providerSearchPage, pageSize = 40) }
+-                    }.onSuccess { providerPlaylists = it.items; providerSearchHasMore = it.hasMore }
+-                        .onFailure { error = it.message ?: "搜索失败" }
+-                }
++                                }
++                            },
++                        )
++                    }
++                }.onSuccess { result ->
++                    providerPlaylists = result.items.map { it.raw }
++                    lxUnifiedPagination = result.pagination
++                    providerSearchHasMore = result.hasMore
++                    if (result.allSourcesFailed) {
++                        error = unifiedSearchUnavailable
++                    }
++                }.onFailure { error = unifiedSearchUnavailable }
+             }
+
+             MeloXSearchKind.Albums -> {
+@@ -959,46 +959,34 @@
+
+             MeloXSearchKind.Artists -> {
+                 songs = emptyList(); providerSongs = emptyList(); media = emptyList()
+-                if (unifiedCatalog) {
+-                    searchCatch("搜索失败") {
+-                        withContext(Dispatchers.IO) {
+-                            lxUnifiedEngine.searchArtists(
+-                                query = keyword,
+-                                sources = catalogSources,
+-                                page = providerSearchPage,
+-                                pageSizePerProvider = 20,
+-                                previous = lxUnifiedPagination,
+-                                onPartial = { partial ->
+-                                    withContext(Dispatchers.Main.immediate) {
+-                                        if (partial.items.isNotEmpty()) {
+-                                            providerArtists = partial.items.map { it.raw }
+-                                            providerSearchHasMore = partial.hasMore
+-                                            loading = false
+-                                        }
++                providerArtists = emptyList()
++                searchCatch("搜索失败") {
++                    withContext(Dispatchers.IO) {
++                        lxUnifiedEngine.searchArtists(
++                            query = keyword,
++                            sources = artistSources,
++                            page = providerSearchPage,
++                            pageSizePerProvider = 20,
++                            previous = lxUnifiedPagination,
++                            onPartial = { partial ->
++                                withContext(Dispatchers.Main.immediate) {
++                                    if (partial.items.isNotEmpty()) {
++                                        providerArtists = partial.items.map { it.raw }
++                                        providerSearchHasMore = partial.hasMore
++                                        loading = false
+                                     }
+-                                },
+-                            )
+-                        }
+-                    }.onSuccess { result ->
+-                        providerArtists = result.items.map { it.raw }
+-                        lxUnifiedPagination = result.pagination
+-                        providerSearchHasMore = result.hasMore
+-                        if (result.allSourcesFailed) {
+-                            error = unifiedSearchUnavailable
+-                        }
+-                    }.onFailure { error = it.message ?: "搜索失败" }
+-                } else if (source == MusicSource.Netease) {
+-                    searchCatch("搜索失败") { universal.searchMedia(keyword, kind) }
+-                        .onSuccess { media = it }
+-                        .onFailure { error = it.message ?: "搜索失败" }
+-                } else {
+-                    val capability = providerCatalog
+-                    if (capability == null || currentProvider !is ArtistCapability) error = "${source.displayName} 当前没有可用的歌手详情能力"
+-                    else searchCatch("搜索失败") {
+-                        withContext(Dispatchers.IO) { capability.searchArtists(keyword, page = providerSearchPage, pageSize = 40) }
+-                    }.onSuccess { providerArtists = it.items; providerSearchHasMore = it.hasMore }
+-                        .onFailure { error = it.message ?: "搜索失败" }
+-                }
++                                }
++                            },
++                        )
++                    }
++                }.onSuccess { result ->
++                    providerArtists = result.items.map { it.raw }
++                    lxUnifiedPagination = result.pagination
++                    providerSearchHasMore = result.hasMore
++                    if (result.allSourcesFailed) {
++                        error = unifiedSearchUnavailable
++                    }
++                }.onFailure { error = unifiedSearchUnavailable }
+             }
+
+             else -> {
+@@ -1605,6 +1593,16 @@
+                 error != null -> LazyColumn(state = resultListState, modifier = Modifier.fillMaxSize()) {
+                     item(key = "search_header") { searchHeader() }
+                     item { Box(Modifier.fillMaxWidth().padding(top = 120.dp), contentAlignment = Alignment.Center) { Text(error.orEmpty(), color = MaterialTheme.colorScheme.error) } }
++                    if (kind == MeloXSearchKind.Playlists || kind == MeloXSearchKind.Artists) {
++                        item(key = "retry-catalog-search") {
++                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
++                                TextButton(onClick = {
++                                    skipSearchDebounce = true
++                                    searchTrigger++
++                                }) { Text(stringResource(R.string.account_retry)) }
++                            }
++                        }
++                    }
+                     if (providerSearchPage > 1) item { songPager() }
+                 }
+                 kind == MeloXSearchKind.Songs && songRoute.showsProviderRows -> Box(
+@@ -1653,11 +1651,11 @@
+                         )
+                     },
+                 )
+-                (unifiedCatalog || source != MusicSource.Netease) && kind == MeloXSearchKind.Playlists -> ProviderSearchMediaResults(
++                kind == MeloXSearchKind.Playlists -> ProviderSearchMediaResults(
+                     state = resultListState,
+                     header = searchHeader,
+                     footer = songPager,
+-                    showSource = unifiedCatalog,
++                    showSource = playlistSources.size > 1,
+                     values = providerPlaylists.map { ProviderSearchDestination.Playlist(it) },
+                     onOpen = { openDetail(SearchDetailDestination.Provider(it)) },
+                     sharedTransitionScope = searchSharedScope,
+@@ -1673,11 +1671,11 @@
+                     sharedTransitionScope = searchSharedScope,
+                     selectedKey = homeSelectedKey,
+                 )
+-                (unifiedCatalog || source != MusicSource.Netease) && kind == MeloXSearchKind.Artists -> ProviderSearchMediaResults(
++                kind == MeloXSearchKind.Artists -> ProviderSearchMediaResults(
+                     state = resultListState,
+                     header = searchHeader,
+                     footer = songPager,
+-                    showSource = unifiedCatalog,
++                    showSource = artistSources.size > 1,
+                     values = providerArtists.map { ProviderSearchDestination.Artist(it) },
+                     onOpen = { openDetail(SearchDetailDestination.Provider(it)) },
+                 )
+@@ -2757,6 +2755,7 @@
+                 MeloXUnifiedPlaylistDetailScreen(
+                     playlist = MeloXLegacyUiBridge.playlist(value.value),
+                     onBack = onBack,
++                    pagePublicPlaylist = true,
+                     sharedTransitionScope = sharedTransitionScope,
+                     animatedVisibilityScope = animatedVisibilityScope,
+                     artworkSharedKey = artworkSharedKey,
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
+@@ -128,6 +128,7 @@
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.runtime.rememberUpdatedState
++import androidx.compose.runtime.snapshotFlow
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+@@ -291,7 +292,9 @@
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.TimeoutCancellationException
+ import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Job
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.withContext
+ import kotlinx.coroutines.withTimeout
+ import kotlinx.coroutines.withTimeoutOrNull
+@@ -2538,90 +2541,28 @@
+     artist: MusicArtistSummary,
+     onBack: () -> Unit,
+ ) {
+-    val context = LocalContext.current
+-    val capability = remember(artist.id.sourceId) {
+-        MeloXMusicProviders.create(context)[artist.id.sourceId] as? ArtistCapability
+-    }
+-    var songs by rememberRetainedPageState(artist.id) { mutableStateOf<List<SearchSong>>(emptyList()) }
+-    var loading by remember(artist.id) { mutableStateOf(songs.isEmpty()) }
+-    var errorMessage by remember(artist.id) { mutableStateOf<String?>(null) }
+-    var refreshVersion by rememberSaveable(artist.id) { mutableStateOf(0) }
+-    var loaded by rememberRetainedPageState(artist.id, refreshVersion) { mutableStateOf(false) }
+-    LaunchedEffect(artist.id, refreshVersion) {
+-        if (loaded) { loading = false; return@LaunchedEffect }
+-        loading = true
+-        val reader = capability
+-        if (reader == null) {
+-            loading = false
+-            errorMessage = context.getString(R.string.library_capability_missing, artist.id.sourceId.displayName)
+-            return@LaunchedEffect
+-        }
+-        runCatching {
+-            withContext(Dispatchers.IO) {
+-                reader.loadAllArtistTracks(artist).tracks.map(MeloXLegacyUiBridge::track)
+-            }
+-        }.onSuccess {
+-            songs = it
+-            loaded = true
+-            errorMessage = null
+-        }.onFailure { failure ->
+-            errorMessage = failure.message
+-        }
+-        loading = false
+-    }
+-    if (!loading && errorMessage == null) {
+-        SharedTransitionLayout(Modifier.fillMaxSize()) {
+-            AnimatedVisibility(visible = true) {
+-                MeloXUnifiedSongListDetailScreen(
+-                    playlist = NeteasePlaylistSummary(
+-                        id = artist.id.hashCode().toLong(),
+-                        name = artist.name,
+-                        coverUrl = artist.artworkUrl,
+-                        trackCount = songs.size,
+-                        creatorName = artist.id.sourceId.displayName,
+-                        description = artist.description,
+-                    ),
+-                    songs = songs,
+-                    onBack = onBack,
+-                    sharedTransitionScope = this@SharedTransitionLayout,
+-                    animatedVisibilityScope = this,
+-                    source = artist.id.sourceId.builtIn,
+-                    onRefresh = { refreshVersion++ },
+-                )
+-            }
+-        }
+-        return
+-    }
+-    Column(
+-        Modifier
+-            .fillMaxSize()
+-            .background(MaterialTheme.colorScheme.background)
+-            .statusBarsPadding(),
+-    ) {
+-        MeloXIosTopBar(
+-            title = artist.name,
+-            contentPadding = PaddingValues(horizontal = 0.dp),
+-            titleStyle = MeloXTypography.title2,
+-            navigation = {
+-                // 错误态也使用资料库统一的 Glasmio 二级顶栏。
+-                MeloXInlineIconButton(onClick = onBack) {
+-                    MeloXSymbolIcon(
+-                        MeloXSymbol.ChevronLeft,
+-                        Modifier.size(28.dp),
+-                        MaterialTheme.colorScheme.onBackground,
+-                        iconSize = 24.sp,
+-                    )
+-                }
+-            },
+-        )
+-        when {
+-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+-                CircularProgressIndicator()
+-            }
+-            else -> Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+-                Text(errorMessage.orEmpty(), color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.62f))
+-                Text(stringResource(R.string.account_retry), Modifier.clickable { refreshVersion++ }.padding(12.dp))
+-            }
++    val appContext = LocalContext.current.applicationContext
++    val client = remember(appContext) {
++        NeteaseLibraryClient(cookieProvider = { NeteaseSessionStore.readCookie(appContext) }, context = appContext)
++    }
++    SharedTransitionLayout(Modifier.fillMaxSize()) {
++        AnimatedVisibility(visible = true) {
++            MeloXPlaylistDetailScreen(
++                initialPlaylist = NeteasePlaylistSummary(
++                    id = artist.id.hashCode().toLong(),
++                    name = artist.name,
++                    coverUrl = artist.artworkUrl,
++                    trackCount = 0,
++                    creatorName = artist.id.sourceId.displayName,
++                    description = artist.description,
++                ),
++                client = client,
++                onBack = onBack,
++                sharedTransitionScope = this@SharedTransitionLayout,
++                animatedVisibilityScope = this,
++                onModalVisibilityChanged = {},
++                providerArtist = artist,
++            )
+         }
+     }
+ }
+@@ -2913,6 +2854,7 @@
+     onExpandArtworkReady: (() -> Unit)? = null,
+     // 降级路径（返回时封面已滚出可见区）开关，透传给详情页，见其同名参数说明。
+     onExpandFallbackChanged: ((Boolean) -> Unit)? = null,
++    pagePublicPlaylist: Boolean = false,
+ ) {
+     val context = LocalContext.current.applicationContext
+     val client = remember(context) {    NeteaseLibraryClient(cookieProvider = { NeteaseSessionStore.readCookie(context) }, context = context.applicationContext)
+@@ -2920,6 +2862,7 @@
+     if (!LocalMeloXListDetail.current && sharedTransitionScope != null && animatedVisibilityScope != null) {
+         MeloXPlaylistDetailScreen(
+             initialPlaylist = playlist,
++            pagePublicPlaylist = pagePublicPlaylist,
+             client = client,
+             onBack = onBack,
+             sharedTransitionScope = sharedTransitionScope,
+@@ -2937,6 +2880,7 @@
+             AnimatedVisibility(visible = true) {
+                 MeloXPlaylistDetailScreen(
+                     initialPlaylist = playlist,
++                    pagePublicPlaylist = pagePublicPlaylist,
+                     client = client,
+                     onBack = onBack,
+                     sharedTransitionScope = this@SharedTransitionLayout,
+@@ -3075,6 +3019,8 @@
+     providedSongs: List<SearchSong>? = null,
+     providedSource: MusicSource? = null,
+     onRefreshProvidedSongs: (() -> Unit)? = null,
++    providerArtist: MusicArtistSummary? = null,
++    pagePublicPlaylist: Boolean = false,
+     /**
+      * 网易云系统歌单「我喜欢的音乐」的 id（来自资料库快照 `likedPlaylistId`）。
+      * 它既不能删除也不能取消订阅，详情页据此隐藏收藏按钮。（2026-10-07）
+@@ -3181,30 +3127,38 @@
+             MeloXMusicProviders.create(appContext)[backing.id.sourceId] as? PlaylistSubscribeCapability
+         }
+     }
++    val artistCapability = remember(providerArtist?.id, appContext) {
++        providerArtist?.let { MeloXMusicProviders.create(appContext)[it.id.sourceId] as? ArtistCapability }
++    }
+     val isProviderPlaylist = providerPlaylist != null
+     val isAlbum = albumId != null || providerAlbum != null
+-    val collectionSource = providerPlaylist?.id?.sourceId?.builtIn ?: providerAlbum?.id?.sourceId?.builtIn ?: providedSource
++    val collectionSource = providerPlaylist?.id?.sourceId?.builtIn ?: providerAlbum?.id?.sourceId?.builtIn
++        ?: providerArtist?.id?.sourceId?.builtIn ?: providedSource
+         ?: providedSongs?.firstOrNull()?.providerTrack?.id?.sourceId?.builtIn
+-    val collectionSourceId = providerPlaylist?.id?.sourceId ?: providerAlbum?.id?.sourceId ?:
++    val collectionSourceId = providerPlaylist?.id?.sourceId ?: providerAlbum?.id?.sourceId ?: providerArtist?.id?.sourceId ?:
+         providedSource?.let(com.lladlam.melox.core.music.model.SourceId::fromBuiltIn)
+         ?: providedSongs?.firstOrNull()?.providerTrack?.id?.sourceId
+-    val isProviderCollection = isProviderPlaylist || providerAlbum != null || collectionSource != null
++    val isProviderCollection = isProviderPlaylist || providerAlbum != null || providerArtist != null || collectionSource != null
+     val canDownloadCollection = remember(collectionSourceId, initialPlaylist.isMeloXLocal) {
+         initialPlaylist.isMeloXLocal || collectionSourceId == null ||
+             MeloXProviderDownloadStore.canDownload(MeloXMusicProviders.create(appContext), collectionSourceId)
+     }
+-    var detail by rememberRetainedPageState(initialPlaylist.id, collectionSourceId) { mutableStateOf<NeteasePlaylistDetail?>(null) }
+-    var detailLoaded by rememberRetainedPageState(initialPlaylist.id, collectionSourceId) { mutableStateOf(false) }
++    var detail by rememberRetainedPageState(initialPlaylist.id, collectionSourceId, pagePublicPlaylist, providerArtist?.id) { mutableStateOf<NeteasePlaylistDetail?>(null) }
++    var detailLoaded by rememberRetainedPageState(initialPlaylist.id, collectionSourceId, pagePublicPlaylist, providerArtist?.id) { mutableStateOf(false) }
+     val providerSync = providerSyncCandidate.takeUnless {
+         (detail?.summary?.providerPlaylist ?: providerPlaylist)?.isEditable == false
+     }
+     var loading by remember(initialPlaylist.id) { mutableStateOf(detail == null) }
+     val pagedBilibiliPlaylist = providerPlaylist?.id?.sourceId?.builtIn == MusicSource.Bilibili && providedSongs == null
+-    var providerPage by rememberRetainedPageState(initialPlaylist.id) { mutableStateOf(1) }
+-    var providerHasMore by rememberRetainedPageState(initialPlaylist.id) { mutableStateOf(false) }
++    val pagedPublicCollection = providerArtist != null || (pagePublicPlaylist && providerPlaylist != null)
++    val pagedProviderCollection = pagedBilibiliPlaylist || pagedPublicCollection
++    val providerPageSize = if (pagedBilibiliPlaylist) 20 else 50
++    var providerPage by rememberRetainedPageState(initialPlaylist.id, collectionSourceId, pagePublicPlaylist, providerArtist?.id) { mutableStateOf(1) }
++    var providerHasMore by rememberRetainedPageState(initialPlaylist.id, collectionSourceId, pagePublicPlaylist, providerArtist?.id) { mutableStateOf(false) }
+     var providerLoadingMore by remember(initialPlaylist.id) { mutableStateOf(false) }
+     var providerPageError by remember(initialPlaylist.id) { mutableStateOf<String?>(null) }
+     var providerLoadGeneration by remember(initialPlaylist.id) { mutableStateOf(0) }
++    var loadingWholePublicCollection by remember(initialPlaylist.id, providerArtist?.id) { mutableStateOf(false) }
+     var errorMessage by remember(initialPlaylist.id) { mutableStateOf<String?>(null) }
+     var searchQuery by rememberSaveable(initialPlaylist.id) { mutableStateOf("") }
+     var showPlaylistActions by remember(initialPlaylist.id) { mutableStateOf(false) }
+@@ -3319,6 +3273,36 @@
+         }.onSuccess { (saved, owned) ->
+             isSaved = saved
+             isOwnedPlaylist = owned
++        }
++    }
++
++    suspend fun readProviderCollectionPage(page: Int): CollectionTrackPage = withContext(Dispatchers.IO) {
++        val artist = providerArtist
++        if (artist != null) {
++            val capability = artistCapability ?: error(context.getString(R.string.melosnow_artist_detail_unavailable))
++            val result = capability.artistDetail(artist, page, providerPageSize)
++            require(result.summary.id == artist.id)
++            val total = result.totalTracks ?: result.summary.songCount
++            val summary = initialPlaylist.copy(
++                trackCount = total?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt() ?: result.tracks.size,
++                coverUrl = result.summary.artworkUrl ?: initialPlaylist.coverUrl,
++                description = result.summary.description ?: initialPlaylist.description,
++            )
++            CollectionTrackPage(
++                NeteasePlaylistDetail(summary, result.tracks.map(MeloXLegacyUiBridge::track)),
++                total, result.hasMore, preservesRepeatedTracks = false,
++            )
++        } else {
++            val playlist = requireNotNull(providerPlaylist)
++            val capability = providerPlaylistCapability ?: error(context.getString(R.string.melosnow_playlist_detail_unavailable))
++            val result = capability.playlistDetail(playlist, page, providerPageSize)
++            require(result.summary.id == playlist.id)
++            CollectionTrackPage(
++                MeloXLegacyUiBridge.playlistDetail(result),
++                result.total ?: result.summary.trackCount?.toLong(),
++                result.hasMore,
++                result.preservesRepeatedTracks && !pagedBilibiliPlaylist,
++            )
+         }
+     }
+
+@@ -3394,6 +3378,20 @@
+                     isSaved = album.subscribed
+                 }
+                 .onFailure { errorMessage = it.message ?: "专辑加载失败" }
++        } else if (pagedProviderCollection) {
++            try {
++                val first = readProviderCollectionPage(1)
++                detail = first.detail
++                providerPage = 1
++                providerHasMore = first.canLoadMore(1, providerPageSize)
++            } catch (cancelled: CancellationException) {
++                throw cancelled
++            } catch (_: Exception) {
++                errorMessage = context.getString(
++                    if (providerArtist != null) R.string.melosnow_artist_detail_unavailable
++                    else R.string.melosnow_playlist_detail_unavailable,
++                )
++            }
+         } else if (providerPlaylist != null) {
+             val capability = providerPlaylistCapability
+             if (capability == null) {
+@@ -3402,16 +3400,9 @@
+                 return
+             }
+             runCatching {
+-                withContext(Dispatchers.IO) {
+-                    if (pagedBilibiliPlaylist) capability.playlistDetail(providerPlaylist, page = 1, pageSize = 20)
+-                    else capability.loadAllPlaylistTracks(providerPlaylist, pageSize = 200)
+-                }
++                withContext(Dispatchers.IO) { capability.loadAllPlaylistTracks(providerPlaylist, pageSize = 200) }
+             }.onSuccess { providerDetail ->
+                 detail = MeloXLegacyUiBridge.playlistDetail(providerDetail)
+-                if (pagedBilibiliPlaylist) {
+-                    providerPage = 1
+-                    providerHasMore = providerDetail.hasMore ?: (providerDetail.tracks.size.toLong() < (providerDetail.total ?: 0L))
+-                }
+             }.onFailure { errorMessage = it.message ?: "歌单加载失败" }
+         } else {
+             // Render the summary + first 100 tracks as soon as playlist/detail
+@@ -3439,25 +3430,24 @@
+     }
+
+     suspend fun loadNextProviderPage() {
+-        val playlist = providerPlaylist ?: return
+-        val capability = providerPlaylistCapability ?: return
+-        if (!pagedBilibiliPlaylist || loading || providerLoadingMore || !providerHasMore) return
++        if (!pagedProviderCollection || loading || providerLoadingMore || !providerHasMore) return
+         val generation = providerLoadGeneration
+         providerLoadingMore = true
+         providerPageError = null
+         try {
+             val nextPage = providerPage + 1
+-            val next = withContext(Dispatchers.IO) { capability.playlistDetail(playlist, page = nextPage, pageSize = 20) }
++            val next = readProviderCollectionPage(nextPage)
+             if (generation != providerLoadGeneration) return
+-            val mapped = MeloXLegacyUiBridge.playlistDetail(next)
+-            val merged = (detail?.songs.orEmpty() + mapped.songs).distinctBy { it.id }
+-            detail = mapped.copy(songs = merged)
++            val previous = requireNotNull(detail)
++            val merged = next.appendTo(previous.songs)
++            detail = next.detail.copy(songs = merged)
+             providerPage = nextPage
+-            providerHasMore = next.hasMore ?: next.tracks.isNotEmpty()
++            providerHasMore = next.canLoadMore(nextPage, providerPageSize) &&
++                (next.preservesRepeatedTracks || merged.size > previous.songs.size)
+         } catch (cancelled: CancellationException) {
+             throw cancelled
+-        } catch (error: Exception) {
+-            if (generation == providerLoadGeneration) providerPageError = error.message ?: "下一页加载失败"
++        } catch (_: Exception) {
++            if (generation == providerLoadGeneration) providerPageError = context.getString(R.string.melosnow_collection_next_page_failed)
+         } finally {
+             providerLoadingMore = false
+         }
+@@ -3468,7 +3458,7 @@
+         initialPlaylist.isMeloXLocal -> MeloXUnifiedFavorites.revision
+         else -> null
+     }
+-    LaunchedEffect(initialPlaylist.id, providerPlaylist?.id, providedSongs, favoritesRevision) {
++    LaunchedEffect(initialPlaylist.id, providerPlaylist?.id, providerArtist?.id, providedSongs, favoritesRevision) {
+         if (initialPlaylist.isMeloXLocal) {
+             refreshPlaylist()
+             return@LaunchedEffect
+@@ -3513,7 +3503,7 @@
+         }
+     }
+     // 只有网易云本源歌单才可能走服务端「云端随机」；专辑/第三方源保留本地随机。
+-    val cloudPlaylistId = if (isAlbum || providerPlaylist != null) {
++    val cloudPlaylistId = if (isAlbum || isProviderCollection) {
+         null
+     } else {
+         displayed.id.takeIf { it > 0L }
+@@ -3547,6 +3537,49 @@
+             song.name.lowercase().contains(query) ||
+                 song.artists.lowercase().contains(query) ||
+                 song.album.lowercase().contains(query)
++        }
++    }
++
++    var fullCollectionJob by remember(initialPlaylist.id, providerArtist?.id) { mutableStateOf<Job?>(null) }
++
++    fun playCollection(shuffle: Boolean) {
++        if (!pagedPublicCollection || !providerHasMore || searchQuery.isNotBlank()) {
++            PlaybackCommands.playAll(
++                context = context, songs = filteredSongs, shuffle = shuffle,
++                onFailure = { errorMessage = it.message ?: "播放失败" }, playlistId = cloudPlaylistId,
++            )
++            return
++        }
++        if (loadingWholePublicCollection) return
++        val generation = providerLoadGeneration
++        val requestedSort = sortMode
++        loadingWholePublicCollection = true
++        fullCollectionJob = scope.launch {
++            try {
++                Toast.makeText(context, R.string.melosnow_collection_loading_all, Toast.LENGTH_SHORT).show()
++                while (generation == providerLoadGeneration && providerHasMore) {
++                    if (providerLoadingMore) {
++                        snapshotFlow { providerLoadingMore }.first { !it }
++                    } else {
++                        loadNextProviderPage()
++                    }
++                    if (providerPageError != null) return@launch
++                }
++                if (generation != providerLoadGeneration) return@launch
++                val full = detail?.songs.orEmpty()
++                val queue = when (requestedSort) {
++                    MeloXPlaylistSortMode.Original -> full
++                    MeloXPlaylistSortMode.Title -> full.sortedBy { it.name.lowercase() }
++                    MeloXPlaylistSortMode.Artist -> full.sortedWith(compareBy({ it.artists.lowercase() }, { it.name.lowercase() }))
++                    MeloXPlaylistSortMode.Album -> full.sortedBy { it.album.lowercase() }
++                }
++                PlaybackCommands.playAll(
++                    context = context, songs = queue, shuffle = shuffle,
++                    onFailure = { errorMessage = it.message ?: "播放失败" }, playlistId = cloudPlaylistId,
++                )
++            } finally {
++                loadingWholePublicCollection = false
++            }
+         }
+     }
+
+@@ -4169,24 +4202,10 @@
+                         secondary = secondary,
+                         sourceLabel = providerAlbum?.id?.sourceId?.displayName
+                             ?: displayed.providerPlaylist?.id?.sourceId?.displayName
++                            ?: providerArtist?.id?.sourceId?.displayName
+                             ?: stringResource(R.string.share_netease),
+-                        onPlay = {
+-                            PlaybackCommands.playAll(
+-                                context = context,
+-                                songs = filteredSongs,
+-                                onFailure = { errorMessage = it.message ?: "播放失败" },
+-                                playlistId = cloudPlaylistId,
+-                            )
+-                        },
+-                        onShuffle = {
+-                            PlaybackCommands.playAll(
+-                                context = context,
+-                                songs = filteredSongs,
+-                                shuffle = true,
+-                                onFailure = { errorMessage = it.message ?: "播放失败" },
+-                                playlistId = cloudPlaylistId,
+-                            )
+-                        },
++                        onPlay = { playCollection(shuffle = false) },
++                        onShuffle = { playCollection(shuffle = true) },
+                         isSaved = if (isProviderCollection) providerSaved == true else isSaved == true,
+                         // ★ 收藏态未知（isSaved == null）时**不显示**收藏/取消收藏钮（2026-10-06）。
+                         //   原式 `!isProviderCollection && (!isAlbum || isSaved != null)` 对网易云歌单
+@@ -4387,6 +4406,7 @@
+                             isAlbum = isAlbum,
+                             isCurrent = !isAlbum && index == currentIndex,
+                             onClick = {
++                                fullCollectionJob?.cancel()
+                                 PlaybackCommands.playQueue(
+                                     context = context,
+                                     songs = filteredSongs,
+@@ -4499,20 +4519,24 @@
+                         }
+                     }
+                 }
+-                if (pagedBilibiliPlaylist && providerHasMore && !loading) {
++                if (pagedProviderCollection && (providerHasMore || loadingWholePublicCollection) && !loading) {
+                     item(key = "provider-playlist-next-page", span = { GridItemSpan(maxLineSpan) }) {
+-                        LaunchedEffect(providerPage) {
+-                            if (providerPageError == null) loadNextProviderPage()
++                        LaunchedEffect(providerPage, loadingWholePublicCollection) {
++                            if (providerPageError == null && !loadingWholePublicCollection) loadNextProviderPage()
+                         }
+                         Column(
+                             modifier = Modifier.fillMaxWidth().padding(20.dp),
+                             horizontalAlignment = Alignment.CenterHorizontally,
+                             verticalArrangement = Arrangement.spacedBy(10.dp),
+                         ) {
+-                            if (providerLoadingMore) CircularProgressIndicator(color = foreground)
++                            if (providerLoadingMore || loadingWholePublicCollection) CircularProgressIndicator(color = foreground)
++                            if (loadingWholePublicCollection) {
++                                Text(stringResource(R.string.melosnow_collection_cancel_loading), color = foreground,
++                                    modifier = Modifier.clickable { fullCollectionJob?.cancel() }.padding(8.dp))
++                            }
+                             providerPageError?.let { message ->
+                                 Text(message, color = secondary, textAlign = TextAlign.Center)
+-                                Text("重试加载下一页", color = foreground,
++                                Text(stringResource(R.string.account_retry), color = foreground,
+                                     modifier = Modifier.clickable { scope.launch { loadNextProviderPage() } }.padding(8.dp))
+                             }
+                         }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteaseProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteaseProvider.kt
+@@ -142,18 +142,35 @@
+         parseNeteaseArtistSearchPage(searchClient.lxWy.search(query, 100, safePage, safeSize), safePage, safeSize)
+     }
+
++    private data class PublicPlaylistSnapshot(
++        val id: Long,
++        val readAtNanos: Long,
++        val rows: List<com.lladlam.melox.core.model.SearchSong>,
++    )
++
++    @Volatile private var publicPlaylistSnapshot: PublicPlaylistSnapshot? = null
++
+     override suspend fun playlistDetail(
+         playlist: com.lladlam.melox.core.music.model.MusicPlaylistSummary,
+         page: Int,
+         pageSize: Int,
+     ) = withContext(Dispatchers.IO) {
+         require(playlist.id.sourceId.builtIn == source && page > 0 && pageSize in 1..200)
+-        val raw = searchClient.lxWy.playlist(playlist.id.value.toLong())
+-        val rows = searchClient.lxSongs(raw.optJSONArray("tracks") ?: org.json.JSONArray())
++        val id = playlist.id.value.toLong()
++        val snapshot = publicPlaylistSnapshot?.takeIf {
++            page > 1 && it.id == id && System.nanoTime() - it.readAtNanos < 60_000_000_000L
++        }
++        val rows = snapshot?.rows ?: run {
++            val raw = searchClient.lxWy.playlist(id)
++            val tracks = searchClient.lxSongs(raw.getJSONArray("tracks"))
++            publicPlaylistSnapshot = PublicPlaylistSnapshot(id, System.nanoTime(), tracks)
++            tracks
++        }
+         val offset = ((page - 1L) * pageSize).coerceAtMost(rows.size.toLong()).toInt()
+         com.lladlam.melox.core.music.model.MusicPlaylistDetail(
+             summary = playlist,
+             tracks = lxTracks(rows.drop(offset).take(pageSize)),
+             total = rows.size.toLong(),
+             hasMore = page.toLong() * pageSize < rows.size,
++            preservesRepeatedTracks = true,
+         )

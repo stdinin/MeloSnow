@@ -100,4 +100,19 @@ class LxSearchUiSupportTest {
         val mixedTarget = lxLiveSearchTarget("晴天", MusicSource.Netease, unifiedEnabled = true, unifiedSources = setOf(wy, tx, mg))
         assertEquals(LxLiveSearchTarget("晴天", setOf(wy, tx, mg)), mixedTarget)
     }
+
+    @Test fun collectionSearchUsesTheSelectedPlatformWithoutUnifiedMode() {
+        assertEquals(
+            setOf(SourceId.fromBuiltIn(MusicSource.Netease)),
+            lxCollectionSearchSources(MusicSource.Netease, false, setOf(SourceId.MiguPublicSearch)),
+        )
+    }
+
+    @Test fun collectionSearchKeepsExactUnifiedScopeAndExcludesSongOnlyMigu() {
+        val qq = SourceId.fromBuiltIn(MusicSource.QQMusic)
+        assertEquals(setOf(qq), lxCollectionSearchSources(
+            MusicSource.Netease, true, setOf(qq, SourceId.MiguPublicSearch),
+        ))
+        assertTrue(lxCollectionSearchSources(MusicSource.Netease, true, setOf(SourceId.MiguPublicSearch)).isEmpty())
+    }
 }

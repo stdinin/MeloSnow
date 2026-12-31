@@ -99,7 +99,7 @@ internal class LxKugouCatalog(
         require(page >= 1 && size in 1..200)
         if (query.isBlank()) return MusicPage(emptyList(), page, size, 0L)
         // This directory can ignore page. Slice a single bounded result locally.
-        val url = "https://mobilecdn.kugou.com/api/v3/search/singer?format=json&page=1&pagesize=10"
+        val url = "https://mobiles.kugou.com/api/v3/search/singer?format=json&page=1&pagesize=10"
             .toHttpUrl().newBuilder().addQueryParameter("keyword", query.trim()).build()
         val body = read(url, nested = false)
         val rows = body.optJSONArray("data") ?: body.getJSONObject("data").getJSONArray("info")
@@ -138,24 +138,12 @@ internal class LxKugouCatalog(
             (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)))
     }
 
-    suspend fun playlist(row: MusicPlaylistSummary, page: Int, size: Int) = withContext(Dispatchers.IO) {
-        require(page > 0 && size in 1..200)
+    suspend fun playlist(row: MusicPlaylistSummary, page: Int, size: Int): MusicPlaylistDetail {
         val id = kgPublicId(row, source)
-        val url = "https://www2.kugou.kugou.com/yueku/v9/special/single/$id-5-9999.html"
-        lxCatalogCall(http, Request.Builder().url(url).build()) { response ->
-            if (!response.isSuccessful) throw IOException("LX kg HTTP " + response.code)
-            val rows = kgSpecialRows(response.body.byteStream().readBoundedBytes(LX_SONG_RESPONSE_LIMIT).toString(Charsets.UTF_8))
-            val start = ((page - 1L) * size).coerceAtMost(rows.length().toLong()).toInt()
-            val end = minOf(start + size, rows.length())
-            val tracks = (start until end).mapNotNull { index ->
-                val item = rows.optJSONObject(index) ?: return@mapNotNull null
-                val duration = item.optLong("duration")
-                if (duration > 0) item.put("duration", duration / 1000L)
-                parse(item)
-            }
-            if (start < end && tracks.isEmpty()) throw IOException("酷狗歌单缺少曲目标识")
-            MusicPlaylistDetail(row, tracks, rows.length().toLong(), end < rows.length(), preservesRepeatedTracks = true)
-        }
+        val result = tracks("special", MusicResourceId(source, id.toString()), page, size)
+        return MusicPlaylistDetail(
+            row, result.items, result.total, result.hasMore, preservesRepeatedTracks = true,
+        )
     }
 
     suspend fun charts(page: Int, size: Int): MusicPage<MusicRankingSummary> {
@@ -194,6 +182,7 @@ internal fun kgCollectionUrl(
         "rank" -> "https://mobilecdnbj.kugou.com/api/v3/rank/song?version=9108&ranktype=1&plat=0&area_code=1&with_res_tag=0&show_portrait_mv=1"
         "album" -> "https://mobiles.kugou.com/api/v3/album/song?version=9108&plat=0&area_code=0&with_res_tag=0"
         "singer" -> "https://mobiles.kugou.com/api/v5/singer/song"
+        "special" -> "https://mobiles.kugou.com/api/v3/special/song?version=9108&plat=0"
         else -> throw IllegalArgumentException(kind)
     }
     return base.toHttpUrl().newBuilder().addQueryParameter(kind + "id", key)
@@ -243,11 +232,3 @@ internal fun kgSpecials(rows: JSONArray, source: MusicSource = MusicSource.Kugou
             playCount = row.optLong("playcount", row.optLong("play_count", -1L)).takeIf { it >= 0 },
             isEditable = false)
     }.distinctBy { it.id }
-
-// Read the embedded data array only. Never evaluate page scripts.
-internal fun kgSpecialRows(html: String): JSONArray {
-    val marker = Regex("""global\.data\s*=\s*(?=\[)""").find(html)
-        ?: throw IOException("酷狗公开歌单缺少曲目列表")
-    return org.json.JSONTokener(html.substring(marker.range.last + 1)).nextValue() as? JSONArray
-        ?: throw IOException("酷狗公开歌单格式错误")
-}

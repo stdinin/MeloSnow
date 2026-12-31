@@ -53,8 +53,12 @@ class LxKugouLiteDiscoveryTest {
                     assertEquals("707", request.url.queryParameter("singerid"))
                     """{"status":1,"data":{"total":1,"info":[{"hash":"EEFF33","filename":"Singer A - Artist Song","duration":210}]}}"""
                 }
-                "/yueku/v9/special/single/501-5-9999.html" ->
-                    """<script>global.data = [{"hash":"1122AA","filename":"Singer A - Public Track","duration":190000}];</script>"""
+                "/api/v3/special/song" -> {
+                    assertEquals("501", request.url.queryParameter("specialid"))
+                    assertEquals("1", request.url.queryParameter("page"))
+                    assertEquals("20", request.url.queryParameter("pagesize"))
+                    """{"status":1,"data":{"total":1,"info":[{"hash":"1122AA","filename":"Singer A - Public Track","duration":190}]}}"""
+                }
                 else -> error("Unexpected URL: ${request.url}")
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
