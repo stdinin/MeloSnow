@@ -1,0 +1,1155 @@
+diff --git a/android/app/src/androidTest/kotlin/com/lladlam/melox/core/provider/lxuser/LxConcurrentActionInteropTest.kt b/android/app/src/androidTest/kotlin/com/lladlam/melox/core/provider/lxuser/LxConcurrentActionInteropTest.kt
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/androidTest/kotlin/com/lladlam/melox/core/provider/lxuser/LxConcurrentActionInteropTest.kt
+@@ -0,0 +1,51 @@
++package com.lladlam.melox.core.provider.lxuser
++
++import okhttp3.OkHttpClient
++import okhttp3.Protocol
++import okhttp3.Response
++import okhttp3.ResponseBody.Companion.toResponseBody
++import org.junit.Assert.*
++import org.junit.Test
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.Executors
++import java.util.concurrent.TimeUnit
++
++/** Synthetic HTTP only: a stalled lyric may never delay a foreground musicUrl. */
++class LxConcurrentActionInteropTest {
++    @Test fun musicUrlCompletesBeforeAnOutstandingLyric() {
++        val lyricStarted = CountDownLatch(1)
++        val releaseLyric = CountDownLatch(1)
++        val client = OkHttpClient.Builder().addInterceptor { chain ->
++            lyricStarted.countDown()
++            check(releaseLyric.await(10, TimeUnit.SECONDS))
++            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
++                .code(200).message("OK").body("fixture".toResponseBody()).build()
++        }.build()
++        val workers = Executors.newFixedThreadPool(2)
++        try {
++            LxUserRuntime(client).use { runtime ->
++                runtime.load(LxUserScript("""
++                    lx.on("request", function (req) {
++                      if (req.action === "musicUrl") return Promise.resolve("https://example.invalid/audio")
++                      return new Promise((resolve, reject) => {
++                        lx.request("https://example.invalid/lyric", {}, (err, res, body) => {
++                          if (err) reject(err); else resolve({lyric: "fixture"})
++                        })
++                      })
++                    })
++                    lx.send("inited", { sources: { kw: { type: "music", actions: ["musicUrl","lyric"], qualitys: ["128k"] } } })
++                """.trimIndent()))
++                val lyric = workers.submit<Any?> { runtime.callAction("lyric", mapOf("source" to "kw")) }
++                assertTrue(lyricStarted.await(3, TimeUnit.SECONDS))
++                val playback = workers.submit<Any?> { runtime.callAction("musicUrl", mapOf("source" to "kw")) }
++                assertEquals("https://example.invalid/audio", playback.get(3, TimeUnit.SECONDS))
++                assertFalse(lyric.isDone)
++                releaseLyric.countDown()
++                assertEquals("fixture", (lyric.get(3, TimeUnit.SECONDS) as Map<*, *>)["lyric"])
++            }
++        } finally {
++            releaseLyric.countDown()
++            workers.shutdownNow()
++        }
++    }
++}
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxRuntimeThread.kt b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxRuntimeThread.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxRuntimeThread.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxRuntimeThread.kt
+@@ -1,7 +1,8 @@
+ package com.lladlam.melox.core.provider.lxuser
+ 
+ import java.util.concurrent.ExecutionException
+-import java.util.concurrent.Executors
++import java.util.concurrent.ScheduledThreadPoolExecutor
++import java.util.concurrent.TimeUnit
+ import java.util.concurrent.RejectedExecutionException
+ import java.util.concurrent.atomic.AtomicBoolean
+ 
+@@ -9,11 +10,14 @@
+ internal class LxRuntimeThread {
+     private val closing = AtomicBoolean(false)
+     @Volatile private var owner: Thread? = null
+-    private val executor = Executors.newSingleThreadExecutor { task ->
++    private val executor = ScheduledThreadPoolExecutor(1) { task ->
+         Thread({
+             owner = Thread.currentThread()
+             task.run()
+         }, "melox-lx-js").apply { isDaemon = true }
++    }.apply {
++        setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
++        removeOnCancelPolicy = true
+     }
+ 
+     fun <T> call(block: () -> T): T {
+@@ -38,6 +42,16 @@
+         }
+     }
+ 
++    /** Dispatch briefly on the JS owner without holding it while a promise waits for I/O. */
++    fun post(delayMs: Long = 0L, block: () -> Unit) {
++        check(!closing.get()) { "LX runtime is closed" }
++        try {
++            executor.schedule({ if (!closing.get()) block() }, delayMs, TimeUnit.MILLISECONDS)
++        } catch (error: RejectedExecutionException) {
++            throw IllegalStateException("LX runtime is closed", error)
++        }
++    }
++
+     /** Queue cleanup on the owner; do not block UI callers waiting for a script. */
+     fun close(cleanup: () -> Unit) {
+         if (!closing.compareAndSet(false, true)) return
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -16,11 +16,11 @@
+ import java.security.spec.X509EncodedKeySpec
+ import java.util.concurrent.ConcurrentHashMap
+ import java.util.concurrent.ConcurrentLinkedQueue
+-import java.util.concurrent.CountDownLatch
++import java.util.concurrent.CompletableFuture
++import java.util.concurrent.ExecutionException
+ import java.util.concurrent.TimeUnit
+ import java.util.concurrent.TimeoutException
+ import java.util.concurrent.atomic.AtomicBoolean
+-import java.util.concurrent.atomic.AtomicReference
+ import javax.crypto.Cipher
+ import okhttp3.Call
+ import okhttp3.MediaType.Companion.toMediaType
+@@ -79,7 +79,7 @@
+ ) : Closeable {
+     constructor(
+         httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.thirdPartyAndMedia,
+-    ) : this(httpClient, ACTION_TIMEOUT_MS)
++    ) : this(httpClient, 8_000L)
+ 
+     private val runtimeThread = LxRuntimeThread()
+     private lateinit var context: QuickJSContext
+@@ -106,6 +106,13 @@
+ 
+     private val pendingHttpResponses = ConcurrentLinkedQueue<HttpResponse>()
+     private val drainSignal = Object()
++    // Futures are per invocation; only their short JS entry/callback work runs on
++    // the owner. In particular a lyric or prefetch network wait never owns it.
++    private val actionLock = Any()
++    private val actions = mutableSetOf<CompletableFuture<Any?>>()
++    private var retireWhenIdle = false
++    private var pumpScheduled = false // owner thread only
++
+ 
+     init {
+         try {
+@@ -158,22 +165,69 @@
+ 
+     // Let a stalled script yield to the next enabled candidate sooner. Keep the
+     // full deadline when there is no later candidate to try.
+-    internal fun callMusicUrl(args: Map<String, Any?>, hasNextCandidate: Boolean): Any? =
+-        callAction("musicUrl", args, if (hasNextCandidate) MUSIC_URL_FALLBACK_TIMEOUT_MS else ACTION_TIMEOUT_MS)
+-
+-    private fun callAction(action: String, args: Map<String, Any?>, timeoutMs: Long): Any? = try {
+-        runtimeThread.call { callActionOnRuntimeThread(action, args, timeoutMs) }
+-    } catch (error: TimeoutException) {
+-        // Invalidate the context so late HTTP/timer callbacks cannot settle the
+-        // next song's request. A future session starts from a clean script.
+-        close()
+-        throw error
+-    } catch (error: InterruptedException) {
+-        close()
+-        throw error
+-    }
+-
+-    private fun callActionOnRuntimeThread(action: String, args: Map<String, Any?>, timeoutMs: Long): Any? {
++    internal fun callMusicUrl(args: Map<String, Any?>, hasNextCandidate: Boolean, budgetMs: Long = Long.MAX_VALUE): Any? =
++        callAction("musicUrl", args, minOf(budgetMs.coerceAtLeast(1L),
++            if (hasNextCandidate) MUSIC_URL_FALLBACK_TIMEOUT_MS else 12_000L))
++
++    private fun callAction(action: String, args: Map<String, Any?>, timeoutMs: Long): Any? {
++        val result = CompletableFuture<Any?>()
++        synchronized(actionLock) {
++            check(!closed.get() && !retireWhenIdle) { "LX runtime is closed or retiring" }
++            actions.add(result)
++        }
++        try {
++            runtimeThread.post {
++                if (!result.isDone) {
++                    try {
++                        startAction(action, args, result)
++                        scheduleActionPump()
++                    } catch (error: Throwable) {
++                        result.completeExceptionally(error)
++                    }
++                }
++            }
++            // The deadline includes dispatch delay and network time, not just the
++            // time after admission to the QuickJS owner.
++            return result.get(timeoutMs, TimeUnit.MILLISECONDS)
++        } catch (error: TimeoutException) {
++            result.completeExceptionally(error)
++            synchronized(actionLock) { retireWhenIdle = true }
++            throw error
++        } catch (error: InterruptedException) {
++            result.completeExceptionally(error)
++            synchronized(actionLock) { retireWhenIdle = true }
++            Thread.currentThread().interrupt()
++            throw error
++        } catch (error: ExecutionException) {
++            throw error.cause ?: error
++        } finally {
++            synchronized(actionLock) {
++                actions.remove(result)
++                // Do not abort another valid call because a concurrent call
++                // timed out. Once they finish, retire the potentially stale JS context.
++                if (retireWhenIdle && actions.isEmpty()) close()
++            }
++        }
++    }
++
++    private fun scheduleActionPump() {
++        if (pumpScheduled || closed.get() || synchronized(actionLock) { actions.none { !it.isDone } }) return
++        pumpScheduled = true
++        runtimeThread.post(5L) {
++            pumpScheduled = false
++            if (closed.get()) return@post
++            try {
++                dispatchTimers()
++                processPendingHttpResponses()
++                runCatching { context.evaluate("void 0") }
++            } catch (error: Throwable) {
++                synchronized(actionLock) { actions.forEach { it.completeExceptionally(error) } }
++            }
++            scheduleActionPump()
++        }
++    }
++
++    private fun startAction(action: String, args: Map<String, Any?>, result: CompletableFuture<Any?>) {
+         require(action == "musicUrl" || action == "lyric" || action == "pic") {
+             "Unsupported LX action: $action"
+         }
+@@ -182,11 +236,6 @@
+             "type" to (args["type"] ?: "128k"),
+             "musicInfo" to (args["musicInfo"] ?: args),
+         )
+-
+-        val resultRef = AtomicReference<Any?>()
+-        val errorRef = AtomicReference<Throwable?>()
+-        val done = CountDownLatch(1)
+-
+         val requestArg = createJsObject(mapOf("source" to source, "action" to action, "info" to info))
+         val handler = requestHandler
+         if (!capabilities.supportsAction(source, action)) {
+@@ -205,16 +254,14 @@
+             function.call(musicInfo, args["type"]?.toString() ?: "128k")
+         }
+         settle(returned, onSuccess = { value ->
+-            resultRef.set(value)
+-            done.countDown()
+-        }, onError = { error ->
+-            errorRef.set(error)
+-            done.countDown()
+-        })
+-
+-        drainUntil(done, timeoutMs)
+-        errorRef.get()?.let { throw it }
+-        val resolved = resultRef.get()
++            if (!result.isDone) {
++                try { result.complete(actionValue(action, source, value)) }
++                catch (error: Throwable) { result.completeExceptionally(error) }
++            }
++        }, onError = { error -> result.completeExceptionally(error) })
++    }
++
++    private fun actionValue(action: String, source: String, resolved: Any?): Any? {
+         if (action != "musicUrl") {
+             val hostResolved = if (resolved is QuickJSObject) resolved.toMap() else resolved
+             Log.d(TAG, "action done source=$source action=$action result=${responseShape(hostResolved)}")
+@@ -811,23 +858,6 @@
+         runCatching { then.call(resolve, reject) }.onFailure(onError)
+     }
+ 
+-    private fun drainUntil(done: CountDownLatch, timeoutMs: Long) {
+-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+-        while (System.nanoTime() < deadline) {
+-            check(!closed.get()) { "LX runtime is closed" }
+-            if (done.count == 0L) return
+-            dispatchTimers()
+-            processPendingHttpResponses()
+-            runCatching { context.evaluate("void 0") }
+-            if (done.count == 0L) return
+-            synchronized(drainSignal) {
+-                if (done.count == 0L || pendingHttpResponses.isNotEmpty()) return@synchronized
+-                drainSignal.wait(5)
+-            }
+-        }
+-        if (done.count != 0L) throw TimeoutException("LX script action timed out")
+-    }
+-
+     private fun legacyMusicUrlHandler(): JSFunction? {
+         val global = context.globalObject
+         return global.getJSFunctionProperty("musicUrl")
+@@ -930,6 +960,7 @@
+ 
+     override fun close() {
+         if (closed.compareAndSet(false, true)) {
++            synchronized(actionLock) { actions.forEach { it.completeExceptionally(IllegalStateException("LX runtime closed")) } }
+             activeCalls.values.forEach { it.cancel() }
+             activeCalls.clear()
+             pendingHttpJobs.values.forEach(workPool::remove)
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxPlaybackBudget.kt b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxPlaybackBudget.kt
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxPlaybackBudget.kt
+@@ -0,0 +1,12 @@
++package com.lladlam.melox.playback
++
++/** One cooperative deadline across candidate/quality/search attempts. */
++internal class LxPlaybackBudget(
++    totalMs: Long = 18_000L,
++    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
++) {
++    private val start = clockMs()
++    private val total = totalMs.coerceAtLeast(0L)
++    fun remainingMs(): Long = (total - (clockMs() - start)).coerceAtLeast(0L)
++    fun expired(): Boolean = remainingMs() == 0L
++}
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxPlaybackLinkProbe.kt b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxPlaybackLinkProbe.kt
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxPlaybackLinkProbe.kt
+@@ -0,0 +1,41 @@
++package com.lladlam.melox.playback
++
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import java.io.IOException
++import java.util.Locale
++import java.util.concurrent.TimeUnit
++
++/**
++ * Check a selected user-authorized URL using the same transport and headers
++ * as playback. No media body is downloaded by our code. Invalid responses are
++ * definitive only; a slow CDN or a server that rejects Range may still play.
++ */
++internal class LxPlaybackLinkProbe(private val client: OkHttpClient) {
++    fun rejects(url: String, headers: Map<String, String>, remainingMs: Long): Boolean {
++        if (remainingMs < 250L || Thread.currentThread().isInterrupted) return false
++        val request = Request.Builder().url(url).apply {
++            playbackHttpHeaders(headers).forEach { (key, value) -> header(key, value) }
++            header("Range", "bytes=0-2047")
++        }.build()
++        return try {
++            val call = client.newCall(request)
++            call.timeout().timeout(minOf(2_500L, remainingMs), TimeUnit.MILLISECONDS)
++            call.execute().use { response ->
++                rejectLxProbeResponse(response.code, response.header("Content-Type"))
++            }
++        } catch (error: IOException) {
++            // I/O uncertainty must not trigger an extra fallback/duplicate request.
++            if (Thread.currentThread().isInterrupted) throw InterruptedException("LX probe interrupted")
++            false
++        }
++    }
++}
++
++internal fun rejectLxProbeResponse(status: Int, contentType: String?): Boolean {
++    if (status == 401 || status == 403 || status == 404 || status == 410) return true
++    if (status !in 200..299) return false
++    val type = contentType.orEmpty().lowercase(Locale.ROOT)
++    if (type.contains("mpegurl") || type.contains("dash+xml")) return false
++    return type.startsWith("text/") || type.contains("json") || type.contains("html") || type.contains("xml")
++}
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/LxUserPlaybackResolver.kt
+@@ -53,6 +53,7 @@
+     private val inFlight = ConcurrentHashMap<LxRequestKey, java.util.concurrent.CompletableFuture<LxUserPlaybackResult?>>()
+ 
+     private val failedLinks = LxFailedLinks()
++    private val linkProbe = LxPlaybackLinkProbe(com.lladlam.melox.core.network.MeloXHttpClient.thirdPartyAndMedia)
+     internal fun rejectLink(url: String) = failedLinks.reject(url)
+ 
+     fun cacheIdentity(): String = LxConfigurationRevision.process.cacheIdentity(
+@@ -146,10 +147,11 @@
+         track: MusicTrack,
+         quality: AudioQualityTier,
+         recovery: LxRecoveryPlan = LxRecoveryPlan.Initial,
++        allowCrossPlatform: Boolean = true,
+     ): LxUserPlaybackResult? {
+         if (!sourceConsent()) return null
+         if (track.id.sourceId.builtIn == null && LxMiguCatalog.ids(track.id) == null) return null
+-        val requestKey = LxRequestKey(track, quality, cacheIdentity(), recovery)
++        val requestKey = LxRequestKey(track, quality, cacheIdentity(), recovery, allowCrossPlatform)
+         val pending = java.util.concurrent.CompletableFuture<LxUserPlaybackResult?>()
+         val existing = inFlight.putIfAbsent(requestKey, pending)
+         if (existing != null) return lxAttempt {
+@@ -159,7 +161,7 @@
+         }.getOrNull()
+         return try {
+             if (!scopeCurrent(requestKey.scripts)) throw IOException("音源已变更，请重新播放")
+-            val resolved = resolveUncached(track, quality, requestKey.scripts, recovery)
++            val resolved = resolveUncached(track, quality, requestKey.scripts, recovery, allowCrossPlatform)
+             if (!scopeCurrent(requestKey.scripts)) throw IOException("音源已变更，请重新播放")
+             pending.complete(resolved)
+             resolved
+@@ -176,24 +178,26 @@
+         quality: AudioQualityTier,
+         scope: String,
+         recovery: LxRecoveryPlan,
++        allowCrossPlatform: Boolean,
+     ): LxUserPlaybackResult? {
++        val budget = LxPlaybackBudget()
+         if (LxUserSourceStore.enabled(appContext).none { recovery.allowsScript(it.id) }) return null
+         if (LxMiguCatalog.ids(track.id) != null)
+-            return resolveSourceCandidates(track, quality, listOf("mg"), scope, recovery)
++            return resolveSourceCandidates(track, quality, listOf("mg"), scope, recovery, budget)
+         val title = track.title
+         val artist = track.artists.firstOrNull()?.name.orEmpty().trim()
+         // An ID suffices on the original platform. Never match across platforms without metadata.
+         val origin = lxSourceCode(track.id.source) ?: return null
+         // Do not initialize unrelated scripts or search other platforms on an original-ID hit.
+-        resolveSourceCandidates(track, quality, listOf(origin), scope, recovery)?.let { return it }
+-        if (title.isBlank() || artist.isBlank() || artist == "未知歌手") return null
+-        val orderedSources = supportedLxSourceCodes(scope, recovery).let { supported ->
++        resolveSourceCandidates(track, quality, listOf(origin), scope, recovery, budget)?.let { return it }
++        if (!allowCrossPlatform || budget.expired() || title.isBlank() || artist.isBlank() || artist == "未知歌手") return null
++        val orderedSources = supportedLxSourceCodes(scope, recovery, budget).let { supported ->
+             LxMusicPlatforms.filter { it != origin && it in supported }
+         }
+         for (code in orderedSources) {
+-            if (!scopeCurrent(scope)) return null
+-            val candidate = trackForLxSource(track, code) ?: continue
+-            resolveSourceCandidates(candidate, quality, listOf(code), scope, recovery)?.let { return it }
++            if (!scopeCurrent(scope) || budget.expired()) return null
++            val candidate = trackForLxSource(track, code, budget) ?: continue
++            resolveSourceCandidates(candidate, quality, listOf(code), scope, recovery, budget)?.let { return it }
+         }
+         Log.i(TAG, "LX unresolved source=${track.id.sourceId.value} scripts=${LxUserSourceStore.enabled(appContext).size}")
+         return null
+@@ -214,7 +218,7 @@
+      * provider's own resource ID; we never pass a title match's numeric id from
+      * another platform to an LX script.
+      */
+-    private fun trackForLxSource(track: MusicTrack, code: String): MusicTrack? {
++    private fun trackForLxSource(track: MusicTrack, code: String, budget: LxPlaybackBudget): MusicTrack? {
+         if (code == lxSourceCode(track.id.source)) return track
+         // MeloX has no Migu provider, so there is no trustworthy Migu id to look up.
+         if (code == "mg") return null
+@@ -225,7 +229,7 @@
+             "kw" -> MusicSource.Kuwo
+             else -> return null
+         }
+-        val matched = searchMatchedProviderTrack(providerSource, track) ?: return null
++        val matched = searchMatchedProviderTrack(providerSource, track, budget) ?: return null
+         // Reject a provider result that somehow escaped its own catalog identity.
+         if (matched.id.source != providerSource) {
+             Log.w(TAG, "LX cross-source match rejected code=$code idSource=${matched.id.source.storageValue}")
+@@ -239,10 +243,10 @@
+         return matched
+     }
+ 
+-    private fun supportedLxSourceCodes(scope: String, recovery: LxRecoveryPlan): Set<String> {
++    private fun supportedLxSourceCodes(scope: String, recovery: LxRecoveryPlan, budget: LxPlaybackBudget): Set<String> {
+         val supported = linkedSetOf<String>()
+         for (record in orderLxScriptsForPlayback(LxUserSourceStore.enabled(appContext))) {
+-            if (!scopeCurrent(scope)) return emptySet()
++            if (!scopeCurrent(scope) || budget.expired()) return emptySet()
+             if (!recovery.allowsScript(record.id)) continue
+             val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull() ?: continue
+             val codes = lxAttempt {
+@@ -262,6 +266,7 @@
+         sourceCodes: List<String>,
+         scope: String,
+         recovery: LxRecoveryPlan,
++        budget: LxPlaybackBudget,
+     ): LxUserPlaybackResult? {
+         val lxQuality = quality.toLxQuality()
+         val validSourceCodes = sourceCodes.filter { code ->
+@@ -279,25 +284,26 @@
+             .filter { recovery.allowsScript(it.id) }
+             .sortedBy { refreshScript != null && it.id != refreshScript }
+         for ((index, record) in candidates.withIndex()) {
+-            if (!scopeCurrent(scope)) return null
++            if (!scopeCurrent(scope) || budget.expired()) return null
+             val script = lxAttempt { LxUserSourceStore.script(appContext, record.id) }.getOrNull() ?: continue
+             var phase = "load"
+             val resolved = lxAttempt {
+                 if (!scopeCurrent(scope)) return@lxAttempt null
+                 val runtime = LxUserRuntime.session(record.id, script) { scopeCurrent(scope) }
+-                if (!scopeCurrent(scope)) return@lxAttempt null
++                if (!scopeCurrent(scope) || budget.expired()) return@lxAttempt null
+                 phase = "request"
+                 validSourceCodes.asSequence()
+                     .filter { runtime.supportsSource(it) && runtime.supportsAction(it, "musicUrl") }
+                     .flatMap { source ->
+                         lxNegotiatedQualities(lxQuality) { runtime.qualityFor(source, it) }
++                            .take(2)
+                             .map { source to it }
+                     }
+                     .mapNotNull { (source, sourceQuality) ->
+                         Log.d(TAG, "LX candidate script=${record.id} source=$source requested=$lxQuality actual=$sourceQuality")
+                         val candidateSong = buildLxMusicInfo(track, source, sourceQuality)
+                         lxAttempt candidate@{
+-                            if (!scopeCurrent(scope)) return@candidate null
++                            if (!scopeCurrent(scope) || budget.expired()) return@candidate null
+                             runtime.callMusicUrl(
+                                 candidateSong + mapOf(
+                                     "source" to source,
+@@ -305,6 +311,7 @@
+                                     "musicInfo" to candidateSong,
+                                 ),
+                                 hasNextCandidate = index < candidates.lastIndex,
++                                budgetMs = budget.remainingMs(),
+                             )
+                         }.onFailure {
+                             Log.w(TAG, "LX candidate failed script=${record.id} source=$source quality=$sourceQuality failure=${it.javaClass.simpleName}")
+@@ -315,11 +322,18 @@
+                                 else -> null
+                             })
+                             Log.d(TAG, "LX candidate result script=${record.id} source=$source quality=$sourceQuality url=${url != null}")
+-                            url?.takeIf { recovery.allowsUrl(it) && failedLinks.accepts(it) }?.let {
++                            val headers = MeloSnowLxPolicy.headers((value as? Map<*, *>)?.get("headers"))
++                            url?.takeIf { recovery.allowsUrl(it) && failedLinks.accepts(it) }?.takeIf {
++                                // Keep the common first play to a single GET. Probe only
++                                // alternate recovery candidates; re-opening the preferred
++                                // script at the saved position must not consume its signed URL.
++                                recovery.attempts == 0 || refreshScript == record.id ||
++                                    !linkProbe.rejects(it, headers, budget.remainingMs())
++                            }?.let {
+                                 LxUserPlaybackResult(
+                                     sourceId = record.id,
+                                     url = it,
+-                                    requestHeaders = MeloSnowLxPolicy.headers((value as? Map<*, *>)?.get("headers")),
++                                    requestHeaders = headers,
+                                     sourceQuality = sourceQuality,
+                                     actualQuality = lxQualityTier(sourceQuality),
+                                     sourceCode = source,
+@@ -343,7 +357,7 @@
+         return null
+     }
+ 
+-    private fun searchMatchedProviderTrack(source: MusicSource, target: MusicTrack): MusicTrack? {
++    private fun searchMatchedProviderTrack(source: MusicSource, target: MusicTrack, budget: LxPlaybackBudget): MusicTrack? {
+         val provider = lxAttempt { MeloXMusicProviders.create(appContext)[source] }.getOrNull() ?: return null
+         val search = provider as? SearchCapability ?: return null
+         val queries = listOf(
+@@ -351,9 +365,10 @@
+             target.title.trim(),
+         ).filter(String::isNotBlank).distinct()
+         for (query in queries) {
++            if (budget.expired()) return null
+             val results = lxAttempt {
+                 runBlocking(Dispatchers.IO) {
+-                    withTimeoutOrNull(8_000L) {
++                    withTimeoutOrNull(minOf(3_000L, budget.remainingMs())) {
+                         search.searchSongs(query, page = 1, pageSize = 20).items
+                     }
+                 }
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXMediaPrefetcher.kt b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXMediaPrefetcher.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXMediaPrefetcher.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXMediaPrefetcher.kt
+@@ -32,16 +32,14 @@
+         try {
+             source.open(dataSpec(mediaItem))
+             val buffer = ByteArray(128 * 1024)
+-            var budget = 0
+-            while (true) {
++            // A small startup prefix is enough; never download an entire
++            // high-bitrate next track just because the network is unmetered.
++            var remaining = 512 * 1024
++            while (remaining > 0 && allowed()) {
+                 currentCoroutineContext().ensureActive()
+-                if (budget <= 0) {
+-                    if (!allowed()) return
+-                    budget = 512 * 1024
+-                }
+-                val read = source.read(buffer, 0, buffer.size)
++                val read = source.read(buffer, 0, minOf(buffer.size, remaining))
+                 if (read <= 0) break
+-                budget -= read
++                remaining -= read
+             }
+         } finally {
+             source.close()
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/MeloXPlaybackService.kt
+@@ -154,7 +154,6 @@
+     private var providerLinkRetryMediaId: String? = null
+     private var providerLinkRetryCount = 0
+     /** 已经做过「选源预热」的下一首，避免每次 transition 都重跑一遍解析链。 */
+-    private var lastPrefetchResolutionId: String? = null
+     private val listenedTimeTracker = MeloXListenedTimeTracker()
+     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+     private val handler = Handler(Looper.getMainLooper())
+@@ -627,6 +626,7 @@
+             // 时 `onPlaybackStateChanged` 可能根本不触发，这里兜住。
+             if (isPlaying) {
+                 player?.let(::markSongActuallyPlayed)
++                player?.takeIf { it.isPlaying }?.let(::prefetchFollowing)
+                 // 真的出声了 ⇒ 之前那份失败报告不再适用于当前画面：角标收起，报告本身留给
+                 // ⋯ 菜单（用户 2026-12-16：「封面正常显示却有感叹号」）。
+                 PlaybackFailureCenter.markPlaying(player?.currentMediaItem?.mediaId)
+@@ -637,6 +637,7 @@
+             } else if (player?.playWhenReady != true) {
+                 cancelStallWatchdog()
+             }
++            if (player?.isPlaying != true) prefetchJob?.cancel()
+         }
+ 
+         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+@@ -901,47 +902,33 @@
+         }
+     }
+ 
++    /** Speculative work never races startup or a rebuffer. Only the next item,
++     *  with a capped byte budget, after the foreground stream is stable. */
+     private fun prefetchFollowing(active: ExoPlayer) {
++        prefetchJob?.cancel()
++        prefetchJob = null
+         val current = active.currentMediaItemIndex
+-        if (current !in 0 until active.mediaItemCount) return
+-        // A new track invalidates the previous prefetch; otherwise every skip
+-        // leaves an unpausable CacheWriter running in parallel.
+-        prefetchJob?.cancel()
+-        val next = (current + 1).takeIf { it < active.mediaItemCount }?.let(active::getMediaItemAt)
+-        prefetchNextResolution(next)
+-        if (next == null) return
+-        // Playback fills its own cache. Never pull the current stream again or download
+-        // three speculative hi-res tracks on metered networks when analysis is enabled.
++        if (!active.isPlaying || current !in 0 until active.mediaItemCount) return
++        val next = (current + 1).takeIf { it < active.mediaItemCount }?.let(active::getMediaItemAt) ?: return
+         val network = getSystemService(android.net.ConnectivityManager::class.java) ?: return
+         if (network.isActiveNetworkMetered || !MeloXNetworkAvailability.isOnline(this)) return
+-        prefetchJob = serviceScope.launch(Dispatchers.IO) {
+-            runCatching { mediaPrefetcher.cache(next) { !network.isActiveNetworkMetered } }
+-                .onFailure { Log.d(TAG, "Playback cache skipped: ${it.javaClass.simpleName}") }
+-        }
+-    }
+-
+-    /**
+-     * 把「下一首」的选源解析提前跑掉。
+-     *
+-     * 只做下一首、且同一首只做一次：一次解析会让所有第三方通道各发一遍请求（B 站 budget
+-     * 40 次/5 分钟），对队列里每首无差别预热既费配额又没意义 —— 用户真正会切到的只有下一首。
+-     *
+-     * 失败也照常返回：解析失败会落进 15s 失败冷却，切到那首时立刻按「无音源」处理，
+-     * 比让用户在黑屏前干等 5s 更好。
+-     */
+-    private fun prefetchNextResolution(item: MediaItem?) {
+-        val uri = item?.localConfiguration?.uri ?: return
+-        val id = item.mediaId
+-        if (id == lastPrefetchResolutionId) return
+-        lastPrefetchResolutionId = id
+-        serviceScope.launch(Dispatchers.IO) {
+-            val startedAt = SystemClock.elapsedRealtime()
+-            runCatching { playbackResolver.prefetch(uri) }
+-                .onSuccess {
+-                    val elapsed = SystemClock.elapsedRealtime() - startedAt
+-                }
+-                .onFailure {
+-                }
++        val currentItem = active.currentMediaItem
++        prefetchJob = serviceScope.launch {
++            delay(2_000L)
++            // Wait for a useful foreground buffer on unconstrained networks,
++            // or skip the speculation instead of competing with a weak stream.
++            if (player !== active || !active.isPlaying || active.currentMediaItem != currentItem ||
++                active.totalBufferedDuration < 5_000L || network.isActiveNetworkMetered
++            ) return@launch
++            withContext(Dispatchers.IO) {
++                try {
++                    mediaPrefetcher.cache(next) { !network.isActiveNetworkMetered }
++                } catch (cancelled: CancellationException) {
++                    throw cancelled
++                } catch (error: Exception) {
++                    Log.d(TAG, "Playback cache skipped: ${error.javaClass.simpleName}")
++                }
++            }
+         }
+     }
+ 
+@@ -1469,7 +1456,8 @@
+             // Full analysis covers both windows. Don't race it or immediately retry
+             // a failed smart request with a full playback-quality download.
+             val needed = withContext(Dispatchers.Main.immediate) {
+-                player?.currentMediaItem?.mediaId == item.mediaId && mixAnalysisSourceId != item.mediaId
++                player?.currentMediaItem?.mediaId == item.mediaId && player?.isPlaying == true &&
++                    mixAnalysisSourceId != item.mediaId
+             }
+             if (!needed) return@launch
+             val analysisSongId = item.analysisSongId()
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt b/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/NeteasePlaybackResolver.kt
+@@ -214,7 +214,8 @@
+             // 播放优先级：1. 杰翔 JS 源 -> 2. 其他已启用 JS 源 -> 3. 原生网易云平台 -> 4. 原有回退链。
+             val track = requireNotNull(fallbackTrack(songId, fallbackRequest))
+             val lxResolved = if (thirdPartySourcesEnabled() && !thirdPartyOnlyForMembership()) {
+-                lxAttempt { lxUserPlayback?.resolve(track, quality.toCommonTier(), recovery) }
++                lxAttempt { lxUserPlayback?.resolve(track, quality.toCommonTier(), recovery,
++                        allowCrossPlatform = recovery != LxRecoveryPlan.Initial) }
+                     .onFailure { Log.w(TAG, "LX JS playback failed for NetEase song=$songId, falling back to native/legacy", it) }
+                     .getOrNull()
+                     ?.let { lx ->
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt b/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/playback/ProviderPlaybackResolver.kt
+@@ -497,7 +497,8 @@
+ 
+             // 播放优先级：1. 杰翔 JS 源 -> 2. 其他已启用 JS 源 -> 3. 洛雪兼容原生平台 -> 4. 原有回退链。
+             if (MeloSnowLxPolicy.handles(source) && thirdPartySourcesEnabled() && !thirdPartyOnlyForMembership()) {
+-                val lx = lxAttempt { lxUserPlayback?.resolve(track, quality, recovery) }
++                val lx = lxAttempt { lxUserPlayback?.resolve(track, quality, recovery,
++                    allowCrossPlatform = recovery != LxRecoveryPlan.Initial) }
+                     .onFailure { Log.w(TAG, "LX JS playback failed for ${source.storageValue}, falling back to native/legacy", it) }
+                     .getOrNull()
+                 if (lx != null) {
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSMiniPlayer.kt b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSMiniPlayer.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSMiniPlayer.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSMiniPlayer.kt
+@@ -1084,13 +1084,13 @@
+                         // ⚠ 起形变必须在 `togglePlayPause()`（= 换状态）**之前**：
+                         //   状态一变上层就重组，协程最多"被打断"，不会"根本没开始"。
+                         onClick = {
+-                            miniPlayPauseMorph.startMorphToggle()
++                            if (!state.isBuffering) miniPlayPauseMorph.startMorphToggle()
+                             state.togglePlayPause()
+                         },
+                         size = 40.dp, visualAlpha = miniChromeAlphaProvider,
+                         press = playPress,
+                     ) { color ->
+-                        MeloXPlayPauseMorphGlyph(
++                        if (state.isBuffering) PlaybackLoadingGlyph(controlIconSize * 0.8f, color) else MeloXPlayPauseMorphGlyph(
+                             morph = miniPlayPauseMorph,
+                             color = color,
+                             iconSize = controlIconSize,
+@@ -1433,7 +1433,7 @@
+                     onClick = {
+                         // ⚠ 起形变必须在 `togglePlayPause()`（= 换状态）**之前**：
+                         //   状态一变上层就重组，协程最多"被打断"，不会"根本没开始"。
+-                        miniPlayPauseMorph.startMorphToggle()
++                        if (!state.isBuffering) miniPlayPauseMorph.startMorphToggle()
+                         state.togglePlayPause()
+                     },
+                     size = controlSize,
+@@ -1443,7 +1443,7 @@
+                     visualAlpha = miniChromeAlphaProvider,
+                     press = playPress,
+                 ) { color ->
+-                    MeloXPlayPauseMorphGlyph(
++                    if (state.isBuffering) PlaybackLoadingGlyph(controlIconSize * 0.8f, color) else MeloXPlayPauseMorphGlyph(
+                         morph = miniPlayPauseMorph,
+                         color = color,
+                         iconSize = controlIconSize,
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSNowPlayingV2.kt b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSNowPlayingV2.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSNowPlayingV2.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSNowPlayingV2.kt
+@@ -755,7 +755,7 @@
+             ),
+         contentAlignment = Alignment.Center,
+     ) {
+-        AnimatedContent(
++        if (state.isBuffering) PlaybackLoadingGlyph(34.dp, Color.White) else AnimatedContent(
+             targetState = state.isPlaying,
+             transitionSpec = {
+                 (
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXNowPlayingCoreControls.kt b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXNowPlayingCoreControls.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXNowPlayingCoreControls.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXNowPlayingCoreControls.kt
+@@ -434,15 +434,16 @@
+     // so a slow or stale media callback cannot leave the progress bar standing
+     // still while audio is playing; every real position update re-anchors it.
+     var clockPositionMs by remember(state.mediaId) { mutableLongStateOf(displayedPositionMs) }
++    val clockRunning = state.lyricsClockRunning && !state.isBuffering
+     LaunchedEffect(
+         state.mediaId,
+-        state.isPlaying,
++        clockRunning,
+         state.isInTransition,
+         displayedPositionMs,
+         displayedDurationMs,
+     ) {
+         clockPositionMs = displayedPositionMs
+-        if (!state.isPlaying || state.isInTransition) return@LaunchedEffect
++        if (!clockRunning || state.isInTransition) return@LaunchedEffect
+         val anchorRealtimeMs = SystemClock.elapsedRealtime()
+         while (true) {
+             clockPositionMs = interpolatedPlaybackPositionMs(
+@@ -454,7 +455,7 @@
+             delay(200L)
+         }
+     }
+-    val animatedPositionMs = if (state.isInTransition) displayedPositionMs else clockPositionMs
++    val animatedPositionMs = playbackDisplayPosition(displayedPositionMs, clockPositionMs, clockRunning, state.isInTransition)
+     // ⚠ 声明顺序：localProgress 必须**先于** sourceProgress —— duration 未知时 sourceProgress
+     //   用它兜底（保持当前显示进度），否则无法引用。
+     var scrubbing by remember(state.mediaId) { mutableStateOf(false) }
+@@ -784,7 +785,7 @@
+                 // ⚠ 过渡期禁用（用户报障「缩小播放器里的暂停还能点」）。
+                 enabled = LocalMeloXPlayerControlsEnabled.current,
+                 onClick = {
+-                    morph.startMorphToggle()
++                    if (!state.isBuffering) morph.startMorphToggle()
+                     state.togglePlayPause()
+                 },
+             )
+@@ -804,7 +805,7 @@
+             },
+         contentAlignment = Alignment.Center,
+     ) {
+-        SceneCupertinoGlyph(
++        if (state.isBuffering) PlaybackLoadingGlyph(glyphSize * 0.72f, Color.White) else SceneCupertinoGlyph(
+             kind = if (morph.displayIsPlaying) SceneGlyphKind.Pause else SceneGlyphKind.Play,
+             modifier = Modifier.size(glyphSize),
+             color = Color.White,
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXPlayerUi.kt b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXPlayerUi.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXPlayerUi.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/MeloXPlayerUi.kt
+@@ -329,6 +329,12 @@
+         private set
+     var isPlaying by mutableStateOf(false)
+         private set
++    // isPlaying is playback intent for the transport button; never use it as a clock.
++    internal var playbackState by mutableIntStateOf(Player.STATE_IDLE)
++        private set
++    internal var hasPlaybackError by mutableStateOf(false)
++        private set
++    internal val isBuffering: Boolean get() = playbackLoading(isPlaying, playbackState == Player.STATE_BUFFERING, hasPlaybackError)
+     internal var lyricsClockRunning by mutableStateOf(false)
+         private set
+     var positionMs by mutableLongStateOf(0L)
+@@ -455,6 +461,7 @@
+     private fun Player.isPlaybackActiveForUi(): Boolean =
+         playWhenReady &&
+             playbackState != Player.STATE_ENDED &&
++            playerError == null &&
+             playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+ 
+     private val listener = object : Player.Listener {
+@@ -660,8 +667,10 @@
+ 
+     private var clockMismatchLogged = false
+     private fun updateClock(player: MediaController, item: androidx.media3.common.MediaItem) {
++        playbackState = player.playbackState
++        hasPlaybackError = player.playerError != null
+         val deck = if (DlnaSession.active) null else MeloXPlaybackService.deckClock(item.mediaId, player.currentMediaItemIndex)
+-        lyricsClockRunning = deck?.running ?: player.isPlaying
++        lyricsClockRunning = playbackClockRunning(playbackState == Player.STATE_READY, deck?.running ?: player.isPlaying, hasPlaybackError)
+         val reported = player.currentPosition
+         if (!clockMismatchLogged && deck != null && pendingSeek == null && kotlin.math.abs(deck.position - reported) > 1200L) {
+             clockMismatchLogged = true
+@@ -694,7 +703,7 @@
+         // writeFeatures()（重新序列化 + prefs apply 全量重写 local_recommendation.xml），
+         // 整段跑在主线程会卡 100~250ms ⇒ 一律挪到 IO 线程。
+         val currentMediaId = player.currentMediaItem?.mediaId
+-        if (isPlaying && recordedMediaId != currentMediaId) {
++        if (lyricsClockRunning && !isBuffering && recordedMediaId != currentMediaId) {
+             recordedMediaId = currentMediaId
+             val recordTitle = title
+             val recordArtist = artist
+@@ -786,6 +795,8 @@
+         artworkUrl = null
+         nextArtworkUrl = null
+         isPlaying = false
++        playbackState = Player.STATE_IDLE
++        hasPlaybackError = false
+         lyricsClockRunning = false
+         positionMs = 0L
+         pendingSeek = null
+@@ -842,6 +853,8 @@
+         }
+         if (!DlnaSession.active) return
+         isPlaying = DlnaSession.playing
++        playbackState = Player.STATE_READY
++        hasPlaybackError = false
+         lyricsClockRunning = DlnaSession.playing
+         positionMs = DlnaSession.displayedPosition()
+         durationMs = DlnaSession.durationMs
+@@ -877,7 +890,12 @@
+         controller?.let { player ->
+             // 用 UI 口径（播放意图）判断：缓冲期间 `player.isPlaying` 是 false，
+             // 若照它判断，此时点暂停会变成又一次 `play()`（点了没反应）。
+-            if (player.isPlaybackActiveForUi()) player.pause() else player.play()
++            if (player.isPlaybackActiveForUi()) {
++                player.pause()
++            } else {
++                if (player.playbackState == Player.STATE_IDLE && player.currentMediaItem != null) player.prepare()
++                player.play()
++            }
+         }
+     }
+ 
+@@ -1639,7 +1657,7 @@
+                     .clickable { state.togglePlayPause() },
+                 contentAlignment = Alignment.Center,
+             ) {
+-                Text(
++                if (state.isBuffering) PlaybackLoadingGlyph(20.dp, MaterialTheme.colorScheme.onSurface) else Text(
+                     text = if (state.isPlaying) "Ⅱ" else "▶",
+                     fontSize = if (state.isPlaying) 22.sp else 20.sp,
+                     fontWeight = FontWeight.Bold,
+@@ -1944,6 +1962,7 @@
+         MeloXTransportButton(
+             symbol = if (state.isPlaying) MeloXSymbol.Pause else MeloXSymbol.Play,
+             enabled = true,
++            loading = state.isBuffering,
+             onClick = state::togglePlayPause,
+         )
+         MeloXTransportButton(
+@@ -1958,6 +1977,7 @@
+ private fun MeloXTransportButton(
+     symbol: MeloXSymbol,
+     enabled: Boolean,
++    loading: Boolean = false,
+     onClick: () -> Unit,
+ ) {
+     Box(
+@@ -1967,7 +1987,7 @@
+             .clickable(enabled = enabled, onClick = onClick),
+         contentAlignment = Alignment.Center,
+     ) {
+-        MeloXSymbolIcon(
++        if (loading) PlaybackLoadingGlyph(34.dp, Color.White) else MeloXSymbolIcon(
+             symbol = symbol,
+             modifier = Modifier.size(42.dp),
+             color = Color.White.copy(alpha = if (enabled) 1f else 0.28f),
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/PlaybackLoadingGlyph.kt b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/PlaybackLoadingGlyph.kt
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/PlaybackLoadingGlyph.kt
+@@ -0,0 +1,23 @@
++package com.lladlam.melox.ui.player
++
++import androidx.compose.foundation.layout.size
++import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.semantics.contentDescription
++import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.unit.Dp
++import androidx.compose.ui.unit.dp
++import com.lladlam.melox.R
++
++@Composable
++internal fun PlaybackLoadingGlyph(size: Dp, color: Color) {
++    val label = stringResource(R.string.melox_state_loading)
++    CircularProgressIndicator(
++        modifier = Modifier.size(size).semantics { contentDescription = label },
++        color = color,
++        strokeWidth = 2.dp,
++    )
++}
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/PlaybackVisualState.kt b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/PlaybackVisualState.kt
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/PlaybackVisualState.kt
+@@ -0,0 +1,11 @@
++package com.lladlam.melox.ui.player
++
++/** Actual playback is independent of the user's play/pause intent. */
++internal fun playbackLoading(intent: Boolean, buffering: Boolean, failed: Boolean): Boolean =
++    intent && buffering && !failed
++
++internal fun playbackClockRunning(ready: Boolean, actuallyPlaying: Boolean, failed: Boolean): Boolean =
++    ready && actuallyPlaying && !failed
++
++internal fun playbackDisplayPosition(actualMs: Long, interpolatedMs: Long, clockRunning: Boolean, handoff: Boolean): Long =
++    if (!clockRunning || handoff) actualMs else interpolatedMs
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/meilox/MeiloxMiniPlayer.kt b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/meilox/MeiloxMiniPlayer.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/meilox/MeiloxMiniPlayer.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/meilox/MeiloxMiniPlayer.kt
+@@ -1,5 +1,6 @@
+ package com.lladlam.melox.ui.player.meilox
+ 
++import com.lladlam.melox.ui.player.PlaybackLoadingGlyph
+ import androidx.compose.animation.AnimatedContent
+ import androidx.compose.animation.AnimatedVisibility
+ import androidx.compose.animation.core.tween
+@@ -590,7 +591,7 @@
+                         visualEnabled = true,
+                         showHighlight = false,
+                     ) { color ->
+-                        MeloXPlayPauseMorphGlyph(
++                        if (isPlaying && playbackState == Player.STATE_BUFFERING) PlaybackLoadingGlyph(MiniControlIconSize * 0.8f, color) else MeloXPlayPauseMorphGlyph(
+                             morph = miniPlayPauseMorph,
+                             color = color,
+                             iconSize = MiniControlIconSize,
+@@ -1366,7 +1367,7 @@
+                     visualEnabled = true,
+                     showHighlight = false,
+                 ) { color ->
+-                    MeloXPlayPauseMorphGlyph(
++                    if (isPlaying && playbackState == Player.STATE_BUFFERING) PlaybackLoadingGlyph(MeloXLandscapePlayIconSize * 0.8f, color) else MeloXPlayPauseMorphGlyph(
+                         morph = playMorph,
+                         color = color,
+                         iconSize = MeloXLandscapePlayIconSize,
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/meilox/MeiloxPlayerConnection.kt b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/meilox/MeiloxPlayerConnection.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/player/meilox/MeiloxPlayerConnection.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/player/meilox/MeiloxPlayerConnection.kt
+@@ -145,38 +145,15 @@
+  */
+ @Composable
+ fun rememberMeiloxPlayerConnection(state: MeloXPlaybackUiState): MeiloxPlayerConnection {
+-    // melox 没有公开 playbackState/error/player，只能在适配层自行推导。
+     val context = LocalContext.current
+-
+-    val playbackStateState = remember(state) {
+-        derivedStateOf {
+-            // meilox 语义：STATE_ENDED 表示队列播完。
+-            // melox `MeloXPlaybackUiState` 没有暴露 Player 的 playbackState，
+-            // 但有 `isPlaying` + `mediaId` + `durationMs/positionMs`。
+-            // 播完判据：有媒体、未在播、且进度已到末尾（容差 1s）。
+-            val hasMedia = state.mediaId != null
+-            when {
+-                !hasMedia -> Player.STATE_IDLE
+-                !state.isPlaying && state.durationMs > 0L &&
+-                    state.positionMs >= state.durationMs - 1_000L -> Player.STATE_ENDED
+-                state.durationMs > 0L -> Player.STATE_READY
+-                else -> Player.STATE_BUFFERING
+-            }
+-        }
+-    }
++    // Use the actual Media3 state rather than guessing READY from catalog duration.
++    val playbackStateState = remember(state) { derivedStateOf { state.playbackState } }
+ 
+     val isPlayingState = remember(state) {
+         derivedStateOf { state.isPlaying }
+     }
+ 
+-    val errorState = remember(state) {
+-        derivedStateOf {
+-            // melox 侧没有把 Player.PlaybackException 暴露到 UI state，
+-            // 只能以「有媒体但算不出时长/进度」作为弱信号。
+-            // 保守起见恒 false：宁可不显示错误角标，也不误报（meilox 只在真错误时显示）。
+-            false
+-        }
+-    }
++    val errorState = remember(state) { derivedStateOf { state.hasPlaybackError } }
+ 
+     val metadataState = remember(state) {
+         derivedStateOf {
+diff --git a/android/app/src/test/kotlin/com/lladlam/melox/core/provider/lxuser/LxRuntimeAsyncDispatchTest.kt b/android/app/src/test/kotlin/com/lladlam/melox/core/provider/lxuser/LxRuntimeAsyncDispatchTest.kt
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/test/kotlin/com/lladlam/melox/core/provider/lxuser/LxRuntimeAsyncDispatchTest.kt
+@@ -0,0 +1,25 @@
++package com.lladlam.melox.core.provider.lxuser
++
++import org.junit.Assert.*
++import org.junit.Test
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
++
++class LxRuntimeAsyncDispatchTest {
++    @Test fun deferredCallbackDoesNotBlockAnotherActionAndRetainsOwner() {
++        val lane = LxRuntimeThread()
++        val callback = CountDownLatch(1)
++        try {
++            val owner = lane.call { Thread.currentThread() }
++            lane.post {
++                lane.post(600L) {
++                    assertSame(owner, Thread.currentThread())
++                    callback.countDown()
++                }
++            }
++            assertSame(owner, lane.call { Thread.currentThread() })
++            assertFalse(callback.await(50L, TimeUnit.MILLISECONDS))
++            assertTrue(callback.await(3L, TimeUnit.SECONDS))
++        } finally { lane.close {} }
++    }
++}
+diff --git a/android/app/src/test/kotlin/com/lladlam/melox/playback/LxPlaybackBudgetTest.kt b/android/app/src/test/kotlin/com/lladlam/melox/playback/LxPlaybackBudgetTest.kt
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/test/kotlin/com/lladlam/melox/playback/LxPlaybackBudgetTest.kt
+@@ -0,0 +1,17 @@
++package com.lladlam.melox.playback
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class LxPlaybackBudgetTest {
++    @Test fun oneDeadlineAcrossAllAttempts() {
++        var now = 300L
++        val budget = LxPlaybackBudget(18_000L) { now }
++        assertEquals(18_000L, budget.remainingMs())
++        now += 8_000
++        assertEquals(10_000L, budget.remainingMs())
++        now += 10_100
++        assertTrue(budget.expired())
++        assertEquals(0L, budget.remainingMs())
++    }
++}
+diff --git a/android/app/src/test/kotlin/com/lladlam/melox/playback/LxPlaybackLinkProbeTest.kt b/android/app/src/test/kotlin/com/lladlam/melox/playback/LxPlaybackLinkProbeTest.kt
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/test/kotlin/com/lladlam/melox/playback/LxPlaybackLinkProbeTest.kt
+@@ -0,0 +1,36 @@
++package com.lladlam.melox.playback
++
++import okhttp3.OkHttpClient
++import okhttp3.Protocol
++import okhttp3.Response
++import okhttp3.ResponseBody.Companion.toResponseBody
++import org.junit.Assert.*
++import org.junit.Test
++
++class LxPlaybackLinkProbeTest {
++    @Test fun recognizesDefinitiveFailuresAndLeavesUncertainResponsesToPlayer() {
++        assertTrue(rejectLxProbeResponse(403, null))
++        assertTrue(rejectLxProbeResponse(200, "text/html"))
++        assertTrue(rejectLxProbeResponse(200, "application/json"))
++        assertFalse(rejectLxProbeResponse(206, "audio/flac"))
++        assertFalse(rejectLxProbeResponse(200, "application/octet-stream"))
++        assertFalse(rejectLxProbeResponse(416, null))
++        assertFalse(rejectLxProbeResponse(200, "application/vnd.apple.mpegurl"))
++    }
++
++    @Test fun sendsBoundedRangeAndScriptHeadersWithoutReadingMedia() {
++        val client = OkHttpClient.Builder().addInterceptor { chain ->
++            assertEquals("bytes=0-2047", chain.request().header("Range"))
++            assertEquals("fixture", chain.request().header("User-Agent"))
++            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
++                .code(206).message("Partial Content").header("Content-Type", "audio/wav")
++                .body(ByteArray(0).toResponseBody()).build()
++        }.build()
++        assertFalse(LxPlaybackLinkProbe(client).rejects("https://example.invalid/fixture", mapOf("User-Agent" to "fixture"), 1_000L))
++    }
++
++    @Test fun exhaustedBudgetDoesNotOpenConnection() {
++        val client = OkHttpClient.Builder().addInterceptor { error("No call expected") }.build()
++        assertFalse(LxPlaybackLinkProbe(client).rejects("https://example.invalid/fixture", emptyMap(), 0L))
++    }
++}
+diff --git a/android/app/src/test/kotlin/com/lladlam/melox/ui/player/PlaybackVisualStateTest.kt b/android/app/src/test/kotlin/com/lladlam/melox/ui/player/PlaybackVisualStateTest.kt
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/test/kotlin/com/lladlam/melox/ui/player/PlaybackVisualStateTest.kt
+@@ -0,0 +1,25 @@
++package com.lladlam.melox.ui.player
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class PlaybackVisualStateTest {
++    @Test fun firstBufferShowsSpinnerAndDoesNotAdvance() {
++        assertTrue(playbackLoading(intent = true, buffering = true, failed = false))
++        assertFalse(playbackClockRunning(ready = false, actuallyPlaying = false, failed = false))
++        assertEquals(0L, playbackDisplayPosition(0L, 4_000L, false, false))
++    }
++    @Test fun rebufferFreezesAtReportedPositionAndResumeAdvances() {
++        assertEquals(31_000L, playbackDisplayPosition(31_000L, 34_000L, false, false))
++        assertTrue(playbackClockRunning(true, true, false))
++        assertEquals(31_200L, playbackDisplayPosition(31_000L, 31_200L, true, false))
++    }
++    @Test fun pausedOrFailedBufferDoesNotShowLoading() {
++        assertFalse(playbackLoading(false, true, false))
++        assertFalse(playbackLoading(true, true, true))
++        assertFalse(playbackClockRunning(true, true, true))
++    }
++    @Test fun handoffUsesIncomingDeckPositionWithoutExtrapolation() {
++        assertEquals(2_000L, playbackDisplayPosition(2_000L, 50_000L, true, true))
++    }
++}
