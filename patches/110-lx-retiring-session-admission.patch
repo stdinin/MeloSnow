@@ -1,0 +1,53 @@
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/lxuser/LxUserRuntime.kt
+@@ -112,6 +112,10 @@
+     private val actions = mutableSetOf<CompletableFuture<Any?>>()
+     private var retireWhenIdle = false
+     private var pumpScheduled = false // owner thread only
++
++    internal fun isSessionReusable(): Boolean = synchronized(actionLock) {
++        !closed.get() && !retireWhenIdle
++    }
+ 
+ 
+     init {
+@@ -976,7 +980,7 @@
+     }
+ 
+     companion object {
+-        private val sessions = LxRuntimeSessions<LxUserRuntime> { !it.closed.get() }
++        private val sessions = LxRuntimeSessions<LxUserRuntime> { it.isSessionReusable() }
+         private val random = SecureRandom()
+         private val httpPool = LxHttpWorkPool()
+         private val LX_SOURCES = setOf("kw", "kg", "tx", "wy", "mg", "local")
+diff --git a/android/app/src/androidTest/kotlin/com/lladlam/melox/core/provider/lxuser/LxConcurrentActionInteropTest.kt b/android/app/src/androidTest/kotlin/com/lladlam/melox/core/provider/lxuser/LxConcurrentActionInteropTest.kt
+--- a/android/app/src/androidTest/kotlin/com/lladlam/melox/core/provider/lxuser/LxConcurrentActionInteropTest.kt
++++ b/android/app/src/androidTest/kotlin/com/lladlam/melox/core/provider/lxuser/LxConcurrentActionInteropTest.kt
+@@ -26,7 +26,10 @@
+             LxUserRuntime(client).use { runtime ->
+                 runtime.load(LxUserScript("""
+                     lx.on("request", function (req) {
+-                      if (req.action === "musicUrl") return Promise.resolve("https://example.invalid/audio")
++                      if (req.action === "musicUrl") {
++                        if (req.info.musicInfo.slow) return new Promise(resolve => setTimeout(() => resolve("https://example.invalid/late"), 5000))
++                        return Promise.resolve("https://example.invalid/audio")
++                      }
+                       return new Promise((resolve, reject) => {
+                         lx.request("https://example.invalid/lyric", {}, (err, res, body) => {
+                           if (err) reject(err); else resolve({lyric: "fixture"})
+@@ -40,6 +43,14 @@
+                 val playback = workers.submit<Any?> { runtime.callAction("musicUrl", mapOf("source" to "kw")) }
+                 assertEquals("https://example.invalid/audio", playback.get(3, TimeUnit.SECONDS))
+                 assertFalse(lyric.isDone)
++                assertThrows(java.util.concurrent.TimeoutException::class.java) {
++                    runtime.callMusicUrl(mapOf("source" to "kw", "musicInfo" to mapOf("slow" to true)),
++                        hasNextCandidate = false, budgetMs = 200L)
++                }
++                // New requests must get a fresh session while this old lyric
++                // drains, not re-enter a retiring runtime and fail immediately.
++                assertFalse(runtime.isSessionReusable())
++                assertFalse(lyric.isDone)
+                 releaseLyric.countDown()
+                 assertEquals("fixture", (lyric.get(3, TimeUnit.SECONDS) as Map<*, *>)["lyric"])
+             }
