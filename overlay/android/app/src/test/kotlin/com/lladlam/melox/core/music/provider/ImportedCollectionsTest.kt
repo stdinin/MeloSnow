@@ -20,6 +20,20 @@ class ImportedCollectionsTest {
         assertEquals(listOf(changed), store.merge(listOf(row), listOf(changed)))
     }
 
+    @Test fun collectionKeysIsolateKugouLiteFromStandardKugou() {
+        val lite = SourceId.fromBuiltIn(MusicSource.KugouLite)
+        val kugou = SourceId.fromBuiltIn(MusicSource.Kugou)
+        for (kind in listOf("albums", "artists")) {
+            val liteKey = store.key(lite, "one", kind)
+            assertEquals(liteKey, store.key(lite, "one", kind))
+            assertTrue(LibraryTransfer.collectionKey(liteKey))
+            assertTrue(liteKey.startsWith("$kind-melosnow-import-"))
+            // Same owner and kind, but the two Kugou apps never share one local snapshot.
+            assertNotEquals(store.key(kugou, "one", kind), liteKey)
+            assertTrue(LibraryTransfer.collectionKey(store.key(kugou, "one", kind)))
+        }
+    }
+
     @Test fun rejectsLoopsShortReadsAndAccountChanges() {
         assertThrows(IllegalStateException::class.java) {
             runBlocking { store.collect(source, {}) { MusicPage(listOf(row), it, 1, hasMore = true) } }
@@ -39,13 +53,16 @@ class ImportedCollectionsTest {
     @Test fun linkedImportsOnlyAcceptCatalogIdsFromTheSelectedPlugin() {
         val plugin = requireNotNull(SourceId.parse("plugin:example.test"))
         val id = MusicResourceId(plugin, "123")
-        for (platform in listOf(MusicSource.QQMusic, MusicSource.Kuwo, MusicSource.Kugou)) {
+        for (platform in listOf(MusicSource.QQMusic, MusicSource.Kuwo, MusicSource.Kugou, MusicSource.KugouLite)) {
             assertEquals(MusicResourceId(platform, "123"), collectionCatalogId(platform, plugin, id))
         }
         assertThrows(IllegalArgumentException::class.java) { collectionCatalogId(MusicSource.QQMusic, plugin, row.id) }
         val mid = MusicResourceId(plugin, "A012b")
         assertEquals("A012b", collectionCatalogId(MusicSource.QQMusic, plugin, mid).value)
         assertThrows(IllegalArgumentException::class.java) { collectionCatalogId(MusicSource.Kugou, plugin, mid) }
+        // KugouLite, like standard Kugou, only admits numeric catalog IDs from the linked plugin.
+        assertThrows(IllegalArgumentException::class.java) { collectionCatalogId(MusicSource.KugouLite, plugin, mid) }
+        assertThrows(IllegalArgumentException::class.java) { collectionCatalogId(MusicSource.KugouLite, plugin, row.id) }
     }
 
     @Test fun artistPagesKeepSourceAndStopAtEnd() = runBlocking {

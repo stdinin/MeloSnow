@@ -9,7 +9,7 @@ internal fun collectionCatalogId(source: MusicSource, plugin: SourceId, id: Musi
     val key = id.value
     when (source) {
         MusicSource.QQMusic -> require(key.matches(Regex("[A-Za-z0-9_-]{1,128}")))
-        MusicSource.Kugou, MusicSource.Kuwo -> require(key.all { it in '0'..'9' } && (key.toLongOrNull() ?: 0) > 0)
+        MusicSource.Kugou, MusicSource.KugouLite, MusicSource.Kuwo -> require(key.all { it in '0'..'9' } && (key.toLongOrNull() ?: 0) > 0)
         else -> error("不支持的收藏平台")
     }
     return MusicResourceId(source, key)

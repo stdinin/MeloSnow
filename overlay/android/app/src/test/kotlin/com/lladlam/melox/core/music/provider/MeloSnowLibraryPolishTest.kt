@@ -11,6 +11,8 @@ import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.model.SourceId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -136,6 +138,105 @@ class MeloSnowLibraryPolishTest {
             listOf("ar1", "ar2"),
             MeloSnowLibraryOrganizer.organizeArtists(artists, sort = MeloSnowLibrarySort.TrackCountDesc).map { it.id.value },
         )
+    }
+
+    @Test
+    fun kugouLiteImportedPlaylistsStayIsolatedFromStandardKugouInFiltersAndGrouping() {
+        val lite = SourceId.fromBuiltIn(MusicSource.KugouLite)
+        val kugou = SourceId.fromBuiltIn(MusicSource.Kugou)
+
+        // Build local imported copies exactly the way an import does: key → header → summary.
+        fun imported(source: MusicSource, originalId: String, title: String): MusicPlaylistSummary {
+            val original = MusicPlaylistSummary(
+                id = MusicResourceId(source, originalId),
+                title = title,
+                artworkUrl = "https://example.invalid/cover.jpg",
+                creatorName = "路人甲",
+                description = "示例描述",
+                trackCount = 2,
+                isEditable = true,
+                privateLibraryScope = "private-scope",
+                playlistWriteScope = "write-grant",
+            )
+            val key = ImportedPlaylists.key("acct-1", original.id)
+            return ImportedPlaylists.summary(key, ImportedPlaylists.header(original, 2))
+        }
+
+        val liteA = imported(MusicSource.KugouLite, "pl-lite-1", "概念版收藏 A")
+        val liteB = imported(MusicSource.KugouLite, "pl-lite-2", "概念版收藏 B")
+        val kugouA = imported(MusicSource.Kugou, "pl-kg-1", "标准版收藏 A")
+        val kugouB = imported(MusicSource.Kugou, "pl-kg-2", "标准版收藏 B")
+        val rows = listOf(kugouA, liteA, kugouB, liteB)
+
+        // Both are local imported snapshots, and neither leaks its host-only scopes into the summary.
+        for (row in rows) {
+            assertTrue(ImportedPlaylists.owns(row))
+            assertEquals(MusicSource.Local, row.id.source)
+            assertNull(row.privateLibraryScope)
+            assertNull(row.playlistWriteScope)
+        }
+        assertEquals("酷狗概念版 · 路人甲", liteA.creatorName)
+        assertEquals("酷狗音乐 · 路人甲", kugouA.creatorName)
+        assertNotEquals(liteA.id, kugouA.id)
+        assertNotEquals(ImportedPlaylists.key("acct-1", MusicResourceId(MusicSource.KugouLite, "pl-lite-1")),
+            ImportedPlaylists.key("acct-1", MusicResourceId(MusicSource.Kugou, "pl-lite-1")))
+
+        // "Local imported" shows every local copy regardless of the original platform.
+        assertEquals(
+            setOf(liteA.id, liteB.id, kugouA.id, kugouB.id),
+            MeloSnowLibraryOrganizer.organizePlaylists(rows, sourceFilter = MeloSnowLibrarySourceFilter.LocalImported).map { it.id }.toSet(),
+        )
+
+        // A platform filter only reaches the imported copies that came from that exact platform.
+        assertEquals(
+            setOf("概念版收藏 A", "概念版收藏 B"),
+            MeloSnowLibraryOrganizer.organizePlaylists(rows, sourceFilter = MeloSnowLibrarySourceFilter.Platform(lite)).map { it.title }.toSet(),
+        )
+        assertEquals(
+            setOf("标准版收藏 A", "标准版收藏 B"),
+            MeloSnowLibraryOrganizer.organizePlaylists(rows, sourceFilter = MeloSnowLibrarySourceFilter.Platform(kugou)).map { it.title }.toSet(),
+        )
+        assertEquals(
+            listOf<String>(),
+            MeloSnowLibraryOrganizer.organizePlaylists(listOf(liteA, liteB), sourceFilter = MeloSnowLibrarySourceFilter.Platform(kugou)).map { it.title },
+        )
+        assertEquals(
+            listOf<String>(),
+            MeloSnowLibraryOrganizer.organizePlaylists(listOf(kugouA, kugouB), sourceFilter = MeloSnowLibrarySourceFilter.Platform(lite)).map { it.title },
+        )
+
+        // Grouping keeps 「酷狗概念版」and「酷狗音乐」apart even though both labels start with 「酷狗」.
+        fun platform(row: MusicPlaylistSummary) = row.creatorName!!.substringBefore(" · ")
+        val grouped = MeloSnowLibraryOrganizer.organizePlaylists(rows, sort = MeloSnowLibrarySort.SourceGrouped)
+        assertEquals(4, grouped.size)
+        assertEquals(setOf("酷狗概念版", "酷狗音乐"), grouped.map(::platform).toSet())
+        val byPlatform = grouped.groupBy(::platform)
+        assertEquals(setOf("概念版收藏 A", "概念版收藏 B"), byPlatform.getValue("酷狗概念版").map { it.title }.toSet())
+        assertEquals(setOf("标准版收藏 A", "标准版收藏 B"), byPlatform.getValue("酷狗音乐").map { it.title }.toSet())
+        // Each platform is one contiguous run; regrouping must reproduce the sorted order.
+        assertEquals(grouped, byPlatform.values.flatten())
+
+        // Track filters stay source-qualified: a KugouLite track is not a Kugou track.
+        val liteStandard = track(MusicSource.KugouLite, "lite-hash-1", "晴天", "周杰伦", 269_000L, AudioQualityTier.Standard)
+        val kugouStandard = track(MusicSource.Kugou, "kg-hash-1", "晴天", "周杰伦", 269_000L, AudioQualityTier.Standard)
+        val liteLive = track(MusicSource.KugouLite, "lite-hash-3", "晴天 (Live)", "周杰伦", 270_000L, AudioQualityTier.High)
+        val liteLossless = track(MusicSource.KugouLite, "lite-hash-2", "晴天", "周杰伦", 269_800L, AudioQualityTier.Lossless)
+        val tracks = listOf(liteStandard, kugouStandard, liteLive, liteLossless)
+        assertEquals(
+            listOf("lite-hash-1", "lite-hash-3", "lite-hash-2"),
+            MeloSnowLibraryOrganizer.organizeTracks(tracks, sourceFilter = MeloSnowLibrarySourceFilter.Platform(lite)).map { it.id.value },
+        )
+        assertEquals(
+            listOf("kg-hash-1"),
+            MeloSnowLibraryOrganizer.organizeTracks(tracks, sourceFilter = MeloSnowLibrarySourceFilter.Platform(kugou)).map { it.id.value },
+        )
+
+        // Cross-platform dedup collapses the same recording and keeps the higher-quality KugouLite copy.
+        val deduped = MeloSnowLibraryOrganizer.deduplicateCrossPlatformTracks(tracks)
+        assertEquals(listOf(liteLossless, liteLive), deduped)
+        assertEquals(MusicSource.KugouLite, deduped.first().id.source)
+        assertEquals(AudioQualityTier.Lossless, deduped.first().bestQuality)
+        assertEquals(AudioQualityTier.High, deduped.last().bestQuality)
     }
 
     @Test
