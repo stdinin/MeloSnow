@@ -32,3 +32,15 @@ for patch in sorted((root / "patches").glob("*.patch"), key=_patch_sort_key):
     subprocess.run(["git", "apply", "--no-index", str(patch)], cwd=dest, env=apply_env, check=True)
 if (root / "overlay").exists():
     shutil.copytree(root / "overlay", dest, dirs_exist_ok=True)
+# Launcher icon: white rounded square + black note, no black background.
+# API 26+ uses the vector adaptive icon from the overlay; drop the stale
+# raster foregrounds (whole artwork incl. black background) and generate
+# legacy mipmap PNGs for API 24-25 from the same outline.
+sys.path.insert(0, str(root / "tools"))
+from launcher_icon import write_legacy_icons
+
+res = dest / "android/app/src/main/res"
+for stale in ("drawable-nodpi/ic_launcher_adaptive_foreground.png",
+              "drawable-nodpi/ic_launcher_foreground.png"):
+    (res / stale).unlink(missing_ok=True)
+write_legacy_icons(res)
