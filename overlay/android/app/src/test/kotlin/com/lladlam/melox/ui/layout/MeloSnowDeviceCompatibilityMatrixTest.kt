@@ -1,8 +1,11 @@
 package com.lladlam.melox.ui.layout
 
 import androidx.compose.ui.unit.dp
+import com.lladlam.melox.ui.player.MeloXReferenceTabletControlsHeight
+import com.lladlam.melox.ui.player.meloXLandscapeArtworkSize
 import com.lladlam.melox.ui.player.meloXTabletArtworkCenterXFrac
-import com.lladlam.melox.ui.player.meloXTabletLandscapeLayout
+import com.lladlam.melox.ui.player.meloXTabletArtworkTop
+import com.lladlam.melox.ui.player.meloXTabletLandscapeArtworkCenterYFrac
 import com.lladlam.melox.ui.sonify.library.SonifyAlbumTarget
 import com.lladlam.melox.ui.sonify.library.SonifyArtistTarget
 import com.lladlam.melox.ui.sonify.library.SonifyLibraryRoute
@@ -46,15 +49,20 @@ class MeloSnowDeviceCompatibilityMatrixTest {
                 assertTrue("Right pane too narrow (${w - boundary}) at fraction=$fraction", w - boundary >= TabletMinimumPaneDp)
             }
 
-            // Landscape player layout keeps artwork and controls inside window height with non-negative margins
-            for (fraction in listOf(0.25f, 0.43f, 0.7f)) {
-                val player = meloXTabletLandscapeLayout(w.dp, h.dp, fraction)
-                val artworkTop = h.dp * player.artworkCenterYFraction - player.artworkSize / 2f
-                val controlsBottom = artworkTop + player.artworkSize + player.artworkGap + player.controlsHeight
-                assertTrue("Artwork clipped at top ($artworkTop) for ${w}x${h}dp", artworkTop >= 12.dp)
-                assertTrue("Controls clipped at bottom ($controlsBottom > ${h}dp)", controlsBottom <= h.dp)
-                assertTrue(meloXTabletArtworkCenterXFrac(w.dp, fraction) in 0.1f..0.9f)
-            }
+            // Reference landscape player layout keeps artwork and compact controls inside window height
+            val artworkSize = meloXLandscapeArtworkSize(w.dp, h.dp, twoPane = true)
+            val artworkTop = meloXTabletArtworkTop(h.dp)
+            val controlGap = (h.dp * .032f).coerceIn(12.dp, 30.dp)
+            val controlsBlock = (42 + 2 + MeloXReferenceTabletControlsHeight).dp
+            val controlsBottom = artworkTop + artworkSize + controlGap + controlsBlock
+            assertTrue("Artwork clipped at top ($artworkTop) for ${w}x${h}dp", artworkTop >= 12.dp)
+            assertTrue("Controls clipped at bottom ($controlsBottom > ${h}dp)", controlsBottom <= h.dp)
+            assertTrue(meloXTabletArtworkCenterXFrac(w.dp) in 0.1f..0.5f)
+            assertEquals(
+                (artworkTop + artworkSize / 2f).value,
+                meloXTabletLandscapeArtworkCenterYFrac(w.dp, h.dp) * h,
+                0.5f,
+            )
         }
 
         // Redmi Pad Pro Portrait (800x1280dp / 640x1024dp): single-pane shell & single-pane player

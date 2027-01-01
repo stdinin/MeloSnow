@@ -1,0 +1,151 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXAdaptiveLayout.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXAdaptiveLayout.kt
+@@ -179,6 +179,13 @@
+      */
+     val ultrawideGeometry: Boolean,
+     private val splitScreenEnabled: Boolean,
++    /**
++     * 全屏播放页命中参考平板几何（[meloXUsesReferenceTabletPlayer]）时为 true。
++     *
++     * 播放页不是资料库 / 详情分栏的子节点，其平板布局与用户的分屏开关无关 ⇒ 恒双栏，
++     * 不受 [splitScreenEnabled] 与下方档位判据约束。默认 `false`，普通页面的调用方无感。
++     */
++    val referenceTabletPlayer: Boolean = false,
+ ) {
+     /**
+      * 播放页「左播放器 / 右歌词」双栏是否可用（**只有播放页用它**）。
+@@ -190,15 +197,16 @@
+      * · 竖屏恒 false（含平板）：保留竖屏封面、歌词及沉浸式播放布局；
+      * · Phone 恒 false ⇒ 手机横屏（含 20:9 / 21:9）永远不会碰任何车机 / 平板分支；
+      * · CarHeadUnit 恒 true（在用户打开分屏的前提下）⇒ **矮车机不再被 heightClass Compact 误杀**；
+-     * · Tablet 需要 Expanded 宽度以及至少 Medium 高度，给封面与控件留足空间。
++     * · Tablet 需要 Expanded 宽度以及至少 Medium 高度，给封面与控件留足空间；
++     * · [referenceTabletPlayer] 恒 true：全屏播放页的参考平板布局与分屏开关、宽高档位解耦。
+      */
+     val supportsPlayerTwoPane: Boolean
+-        get() = isLandscape && splitScreenEnabled && when (deviceProfile) {
++        get() = referenceTabletPlayer || (isLandscape && splitScreenEnabled && when (deviceProfile) {
+             MeloXDeviceProfile.CarHeadUnit -> true
+             MeloXDeviceProfile.Tablet ->
+                 widthClass == MeloXWindowWidthClass.Expanded && heightClass != MeloXWindowHeightClass.Compact
+             MeloXDeviceProfile.Phone -> false
+-        }
++        })
+ 
+     /**
+      * 「超宽横屏」（车机 / 带鱼屏）档布局闸门：关掉封面态右移、让右列歌词常驻，
+@@ -219,12 +227,32 @@
+             ultrawideGeometry
+ 
+     val supportsTwoPane: Boolean get() = widthClass != MeloXWindowWidthClass.Compact
++
++    val catalogColumns: Int
++        get() = if (deviceProfile == MeloXDeviceProfile.Tablet && supportsTwoPane) gridColumns else 1
+ }
+ 
++/**
++ * The full-screen player is not a child of the catalog/detail pane. Its tablet
++ * layout is also independent of the catalog's optional list/detail split.
++ * A short or phone-shaped window keeps the original player, with no new UI.
++ */
++internal fun meloXUsesReferenceTabletPlayer(widthDp: Int, heightDp: Int): Boolean =
++    widthDp >= 600 && heightDp >= 440 && widthDp > heightDp &&
++        widthDp.toLong() * 100 < heightDp.toLong() * 195
++
++@Composable
++internal fun rememberMeloXFullPlayerWindowInfo(): MeloXWindowInfo =
++    rememberMeloXWindowInfo(fullPlayerWindow = true)
++
+ /** One shared window policy for phone, foldable, tablet and car-head-unit page layouts. */
+ @Composable
+-fun rememberMeloXWindowInfo(): MeloXWindowInfo {
+-    val containerSize = LocalMeloXPaneSize.current ?: LocalWindowInfo.current.containerSize
++fun rememberMeloXWindowInfo(): MeloXWindowInfo = rememberMeloXWindowInfo(fullPlayerWindow = false)
++
++@Composable
++private fun rememberMeloXWindowInfo(fullPlayerWindow: Boolean): MeloXWindowInfo {
++    val paneSize = if (fullPlayerWindow) null else LocalMeloXPaneSize.current
++    val containerSize = paneSize ?: LocalWindowInfo.current.containerSize
+     val density = LocalDensity.current
+     // 像素 → dp 四舍五入（`roundToInt`），避免亚像素截断导致尺寸分级边界抖动。
+     val width = with(density) { containerSize.width.toDp().value.roundToInt() }
+@@ -240,6 +268,7 @@
+     return meloXWindowInfoForSize(
+         width, height, automotive,
+         com.lladlam.melox.ui.settings.MeloXSettingsRuntime.splitScreenEnabled,
++        fullPlayerWindow = fullPlayerWindow,
+     )
+ }
+ 
+@@ -253,6 +282,7 @@
+     height: Int,
+     automotive: Boolean = false,
+     splitEnabled: Boolean = true,
++    fullPlayerWindow: Boolean = false,
+ ): MeloXWindowInfo {
+     val widthClass = when {
+         width >= WIDTH_EXPANDED_DP -> MeloXWindowWidthClass.Expanded
+@@ -264,25 +294,33 @@
+         height >= HEIGHT_MEDIUM_DP -> MeloXWindowHeightClass.Medium
+         else -> MeloXWindowHeightClass.Compact
+     }
+-    val profile = meloXClassifyDevice(width, height, automotive)
++    val windowProfile = meloXClassifyDevice(width, height, automotive)
++    val referencePlayer = fullPlayerWindow && windowProfile != MeloXDeviceProfile.CarHeadUnit &&
++        meloXUsesReferenceTabletPlayer(width, height)
++    val profile = if (fullPlayerWindow && windowProfile == MeloXDeviceProfile.Tablet && !referencePlayer) {
++        MeloXDeviceProfile.Phone
++    } else {
++        windowProfile
++    }
+     // 与 [meloXClassifyDevice] 用同一份 dp 输入算，保证「设备档 / 超宽几何」不会一个用
+     // 内容区、一个用整窗而互相打架。
+     val ultrawideGeometry = meloXIsUltrawide(width, height)
++    val effectiveSplit = referencePlayer || splitEnabled
+     return when (widthClass) {
+         MeloXWindowWidthClass.Compact ->
+             MeloXWindowInfo(
+                 widthClass, heightClass, width > height, 20.dp, 600.dp, 2,
+-                profile, ultrawideGeometry, splitEnabled,
++                profile, ultrawideGeometry, effectiveSplit, referencePlayer,
+             )
+         MeloXWindowWidthClass.Medium ->
+             MeloXWindowInfo(
+                 widthClass, heightClass, width > height, 28.dp, 920.dp, 3,
+-                profile, ultrawideGeometry, splitEnabled,
++                profile, ultrawideGeometry, effectiveSplit, referencePlayer,
+             )
+         MeloXWindowWidthClass.Expanded ->
+             MeloXWindowInfo(
+                 widthClass, heightClass, width > height, 36.dp, 1180.dp, 4,
+-                profile, ultrawideGeometry, splitEnabled,
++                profile, ultrawideGeometry, effectiveSplit, referencePlayer,
+             )
+     }
+ }
+--- a/android/app/src/test/kotlin/com/lladlam/melox/ui/layout/MeloXDeviceProfileTest.kt
++++ b/android/app/src/test/kotlin/com/lladlam/melox/ui/layout/MeloXDeviceProfileTest.kt
+@@ -141,6 +141,23 @@
+         assertFalse(meloXIsUltrawide(1024, 600))
+     }
+ 
++    @Test
++    fun fullScreenReferencePlayerUsesWindowGeometryAcrossTabletDisplayScales() {
++        // Same submitted 2048x1280 screenshot, e.g. Android densities 1.6, 2.0, and 2.5.
++        assertTrue(meloXUsesReferenceTabletPlayer(1280, 800))
++        assertTrue(meloXUsesReferenceTabletPlayer(1024, 640))
++        assertTrue(meloXUsesReferenceTabletPlayer(819, 512))
++    }
++
++    @Test
++    fun referencePlayerLeavesPhonePortraitAndNarrowSplitUnchanged() {
++        assertFalse(meloXUsesReferenceTabletPlayer(390, 844))
++        assertFalse(meloXUsesReferenceTabletPlayer(844, 390))
++        assertFalse(meloXUsesReferenceTabletPlayer(550, 800))
++        assertFalse(meloXUsesReferenceTabletPlayer(840, 320))
++        assertFalse(meloXUsesReferenceTabletPlayer(1280, 400))
++    }
++
+     private fun assertProfile(
+         expected: MeloXDeviceProfile,
+         widthDp: Int,

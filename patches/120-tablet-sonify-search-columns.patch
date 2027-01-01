@@ -1,0 +1,483 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -2098,6 +2098,42 @@
+     }
+ }
+ 
++/**
++ * 搜索页「热门歌单」推荐区（平板多列适配）：
++ * · 单栏（`catalogColumns == 1`：手机、窄分栏或车机）沿用原横向 `LazyRow` + 160dp 卡，像素不变；
++ * · 多栏（平板且 pane ≥ 600dp，含平板横屏与宽竖屏）改为等宽换行网格，按列数 `chunked` 铺满内容区宽度，
++ *   卡宽 = (可用宽 − 列间距) / 列数，不再只露出一张半。
++ * 卡片内容由调用方通过 [card] 提供：sharedElement 配对、`thumbnailArtwork` 等逻辑原样保留；
++ * 单栏分支仍走 `LazyItemScope.animateItem()`，多栏分支用 `key` 维持卡的身份。
++ */
++@Composable
++private fun <T> SearchAdaptiveRecommendations(
++    values: List<T>,
++    key: (T) -> Any,
++    card: @Composable (T, Dp, Modifier) -> Unit,
++) {
++    val columns = rememberMeloXWindowInfo().catalogColumns
++    if (columns == 1) {
++        LazyRow(
++            contentPadding = PaddingValues(horizontal = 20.dp),
++            horizontalArrangement = Arrangement.spacedBy(14.dp),
++        ) {
++            items(values, key = key) { value -> card(value, 160.dp, Modifier.animateItem()) }
++        }
++    } else {
++        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
++            val cardWidth = ((maxWidth - 14.dp * (columns - 1)) / columns.toFloat()).coerceAtLeast(1.dp)
++            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
++                values.chunked(columns).forEach { row ->
++                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
++                        row.forEach { value -> androidx.compose.runtime.key(key(value)) { card(value, cardWidth, Modifier) } }
++                    }
++                }
++            }
++        }
++    }
++}
++
+ @Composable
+ private fun SearchDiscovery(
+     state: LazyListState = rememberLazyListState(),
+@@ -2120,18 +2156,17 @@
+         if (recommendations.isNotEmpty()) {
+             item { Text(stringResource(R.string.search_trending), modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 12.dp), fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+             item {
+-                LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+-                    items(recommendations, key = { it.id }) { p ->
++                SearchAdaptiveRecommendations(recommendations, key = { it.id }) { p, width, itemModifier ->
+                         val destinationKey = SearchDetailDestination.Netease(p.asSearchItem()).key
+                         SearchCardVisibility(
+                             destinationKey = destinationKey,
+                             selectedKey = selectedKey,
+-                            modifier = Modifier.animateItem(),
++                            modifier = itemModifier,
+                         ) {
+                             val cardVisibilityScope = this
+                             Column(
+                                 Modifier
+-                                    .width(160.dp)
++                                    .width(width)
+                                     .clickable {
+                                         onPlaylist(p)
+                                     },
+@@ -2145,7 +2180,7 @@
+                                             animatedVisibilityScope = cardVisibilityScope,
+                                             key = searchArtworkSharedKey(destinationKey),
+                                         )
+-                                        .size(160.dp)
++                                        .size(width)
+                                         .clip(RoundedCornerShape(14.dp)),
+                                 ) {
+                                     AsyncImage(thumbnailArtwork(p.coverUrl), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+@@ -2153,7 +2188,6 @@
+                                 Text(p.name, modifier = Modifier.padding(top = 7.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                             }
+                         }
+-                    }
+                 }
+             }
+         }
+@@ -2187,16 +2221,15 @@
+         if (recommendations.isNotEmpty()) {
+             item { Text(stringResource(R.string.search_trending), modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 12.dp), fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+             item {
+-                LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+-                    items(recommendations, key = { "${it.id.sourceId.value}:${it.id.value}" }) { p ->
++                SearchAdaptiveRecommendations(recommendations, key = { "${it.id.sourceId.value}:${it.id.value}" }) { p, width, itemModifier ->
+                         val destinationKey = SearchDetailDestination.Provider(ProviderSearchDestination.Playlist(p)).key
+                         SearchCardVisibility(
+                             destinationKey = destinationKey,
+                             selectedKey = selectedKey,
+-                            modifier = Modifier.animateItem(),
++                            modifier = itemModifier,
+                         ) {
+                             val cardVisibilityScope = this
+-                            Column(Modifier.width(160.dp).clickable { onPlaylist(p) }) {
++                            Column(Modifier.width(width).clickable { onPlaylist(p) }) {
+                                 Box(
+                                     Modifier
+                                         .meloXSearchSharedArtwork(
+@@ -2204,7 +2237,7 @@
+                                             animatedVisibilityScope = cardVisibilityScope,
+                                             key = searchArtworkSharedKey(destinationKey),
+                                         )
+-                                        .size(160.dp)
++                                        .size(width)
+                                         .clip(RoundedCornerShape(14.dp)),
+                                 ) {
+                                     AsyncImage(thumbnailArtwork(p.artworkUrl), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+@@ -2212,7 +2245,6 @@
+                                 Text(p.title, modifier = Modifier.padding(top = 7.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                             }
+                         }
+-                    }
+                 }
+             }
+         }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/SonifyHomePage.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/SonifyHomePage.kt
+@@ -107,6 +107,7 @@
+ import com.lladlam.melox.ui.glass.rememberMeloXHeaderCollapse
+ import com.lladlam.melox.ui.glass.rememberMeloXHeaderScrollEdge
+ import com.lladlam.melox.ui.layout.rememberMeloXStableStatusBarHeight
++import com.lladlam.melox.ui.layout.rememberMeloXWindowInfo
+ import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
+ import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop as rememberGlasmioLayerBackdrop
+ import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
+@@ -293,6 +294,38 @@
+     cardTextAlphaProvider: (() -> Float)? = null,
+ ) {
+     if (items.isEmpty()) return
++    val columns = rememberMeloXWindowInfo().catalogColumns
++    // 平板多栏（`catalogColumns > 1`）：横向 pager 换成等宽换行网格，一屏看全而不是一页一张。
++    // 飞行源卡的隐藏 / 文字透明度状态与下面 pager 分支逐项一致，展开与降级收回动画不受影响。
++    if (columns > 1) {
++        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
++            items.chunked(columns).forEach { chunk ->
++                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
++                    chunk.forEach { item ->
++                        SonifyCollectionCard(
++                            item,
++                            Modifier.weight(1f),
++                            artworkHidden = sourceArtworkHiddenKey != null && item.key == sourceArtworkHiddenKey,
++                            cardHiddenProvider = if (sourceCardHidden != null && item.key == sourceCardHiddenKey) {
++                                sourceCardHidden
++                            } else {
++                                null
++                            },
++                            textAlphaProvider = if (
++                                cardTextAlphaProvider != null && item.key == cardTextAlphaKey
++                            ) {
++                                cardTextAlphaProvider
++                            } else {
++                                null
++                            },
++                        )
++                    }
++                    repeat(columns - chunk.size) { Spacer(Modifier.weight(1f)) }
++                }
++            }
++        }
++        return
++    }
+     val pagerState = rememberPagerState(pageCount = { items.size })
+     HorizontalPager(
+         state = pagerState,
+@@ -329,6 +362,8 @@
+ @Composable
+ private fun SonifyCollectionCard(
+     item: SonifyHomeCollection,
++    // pager 分支默认 150dp；平板多列网格传 `Modifier.weight(1f)` 等分列宽。
++    modifier: Modifier = Modifier.width(150.dp),
+     artworkHidden: Boolean = false,
+     // 2026-12-17：降级收回飞行源卡期间整张卡隐藏（layer 阶段读，不重组）。
+     cardHiddenProvider: (() -> Boolean)? = null,
+@@ -341,8 +376,7 @@
+     // 2026-12-17：整卡容器矩形（root 坐标）—— 降级收回时飞行源卡归位的终点。
+     var cardBounds by remember(item.key) { mutableStateOf(Rect.Zero) }
+     Column(
+-        Modifier
+-            .width(150.dp)
++        modifier
+             .graphicsLayer { alpha = if (cardHiddenProvider?.invoke() == true) 0f else 1f }
+             .onGloballyPositioned { cardBounds = it.boundsInRootUnclipped() }
+             .clickable { item.onClick(artworkBounds, cardBounds) },
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/SonifyLibraryPage.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/SonifyLibraryPage.kt
+@@ -15,27 +15,41 @@
+ package com.lladlam.melox.ui.sonify
+ 
+ import androidx.compose.foundation.background
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.PaddingValues
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
+ import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.heightIn
++import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.lazy.LazyColumn
+ import androidx.compose.foundation.lazy.rememberLazyListState
++import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
+ import com.lladlam.melox.R
+ import com.lladlam.melox.ui.glass.MeloXGlassHeaderScrim
+ import com.lladlam.melox.ui.glass.MeloXSymbol
++import com.lladlam.melox.ui.glass.MeloXSymbolIcon
+ import com.lladlam.melox.ui.glass.MeloXIosTopBar
+ import com.lladlam.melox.ui.glass.meloXScrollEdgeContentFade
+ import com.lladlam.melox.ui.glass.rememberMeloXHeaderCollapse
+ import com.lladlam.melox.ui.glass.rememberMeloXHeaderScrollEdge
+ import com.lladlam.melox.ui.layout.rememberMeloXStableStatusBarHeight
++import com.lladlam.melox.ui.layout.rememberMeloXWindowInfo
+ import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
+ import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop as rememberGlasmioLayerBackdrop
+ import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
+@@ -57,6 +71,9 @@
+     pluginId: com.lladlam.melox.core.music.model.SourceId? = null,
+ ) {
+     val listState = rememberLazyListState()
++    // 平板多栏（`catalogColumns > 1`）：入口列表换成等宽瓦片网格（见 [SonifyTabletLibrarySection]），
++    // 玻璃顶栏、录制层壳层与 `SourceActions` 插件入口不变。
++    val columns = rememberMeloXWindowInfo().catalogColumns
+     // 🔴 2026-11-18（Apple 外观接入 glasmio 渐进模糊）：与 MeloX 外观同构。
+     val statusBarTop = rememberMeloXStableStatusBarHeight()
+     val headerCollapse = rememberMeloXHeaderCollapse(listState)
+@@ -101,6 +118,22 @@
+                     }
+                     item("LibraryList") {
+                         Column(Modifier.fillMaxSize()) {
++                            if (columns > 1) {
++                                SonifyTabletLibrarySection("弥乐", meloxEntries, columns)
++                                SonifyTabletLibrarySection(
++                                    stringResource(id = R.string.sonify_library_online),
++                                    onlineEntries,
++                                    columns,
++                                )
++                                if (showLocal) {
++                                    SonifyTabletLibrarySection(
++                                        stringResource(id = R.string.sonify_library_local),
++                                        localEntries,
++                                        columns,
++                                    )
++                                }
++                                return@Column
++                            }
+                             if (meloxEntries.isNotEmpty()) {
+                                 SonifyListHeader(
+                                     content = "弥乐",
+@@ -165,4 +198,61 @@
+             modifier = Modifier.align(Alignment.TopCenter),
+         )
+     }
+-}
+\ No newline at end of file
++}
++
++/**
++ * 平板多栏入口区：分组标题 + 等宽瓦片网格（每行 [columns] 格，末行不足补空位）。
++ * 瓦片沿用 [SonifySmallLabelItem] 的红图标 + 标签 / 副标题，点击回调原样透传。
++ */
++@Composable
++private fun SonifyTabletLibrarySection(
++    title: String,
++    entries: List<SonifyLibraryEntry>,
++    columns: Int,
++) {
++    if (entries.isEmpty()) return
++    val colors = MaterialTheme.colorScheme
++    val shape = RoundedCornerShape(11.dp)
++    SonifyListHeader(content = title, horizontalPadding = 20.dp)
++    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++        entries.chunked(columns).forEach { row ->
++            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
++                row.forEach { entry ->
++                    Row(
++                        Modifier
++                            .weight(1f)
++                            .heightIn(min = 54.dp)
++                            .clip(shape)
++                            .background(colors.surfaceVariant.copy(alpha = 0.46f))
++                            .clickable(onClick = entry.onClick)
++                            .padding(horizontal = 12.dp, vertical = 8.dp),
++                        horizontalArrangement = Arrangement.spacedBy(8.dp),
++                        verticalAlignment = Alignment.CenterVertically,
++                    ) {
++                        MeloXSymbolIcon(entry.icon, color = Color(0xFFF54047), iconSize = 20.sp)
++                        Column(Modifier.weight(1f)) {
++                            Text(
++                                text = entry.label,
++                                color = colors.onSurface,
++                                fontSize = 14.sp,
++                                maxLines = 2,
++                                overflow = TextOverflow.Ellipsis,
++                            )
++                            entry.subtitle?.let {
++                                Text(
++                                    text = it,
++                                    color = colors.onSurfaceVariant,
++                                    fontSize = 12.sp,
++                                    maxLines = 1,
++                                    overflow = TextOverflow.Ellipsis,
++                                )
++                            }
++                        }
++                    }
++                }
++                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
++            }
++        }
++    }
++    SonifyGroupSpacer()
++}
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyAlbumDetailPage.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyAlbumDetailPage.kt
+@@ -45,7 +45,6 @@
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.alpha
+ import androidx.compose.ui.graphics.Color
+-import androidx.compose.ui.platform.LocalConfiguration
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.text.style.TextOverflow
+@@ -54,6 +53,7 @@
+ import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
+ import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
+ import com.lladlam.melox.core.model.SearchSong
++import com.lladlam.melox.ui.layout.rememberMeloXWindowInfo
+ import com.lladlam.melox.ui.sonify.LocalTitlePageBackdrop
+ import com.lladlam.melox.ui.sonify.MochiIndexBar
+ import com.lladlam.melox.ui.sonify.SonifyPrimary
+@@ -159,7 +159,9 @@
+             }
+         }
+     } else null
+-    val isWide = LocalConfiguration.current.screenWidthDp >= 600
++    // 宽版式按**所在 pane** 的宽度判定（同一 600dp 门槛）：平板分栏时整窗很宽但右栏可能只有 360dp，
++    // 若仍看 `LocalConfiguration.screenWidthDp` 会把窄栏误判成宽版。
++    val isWide = rememberMeloXWindowInfo().supportsTwoPane
+     val state = rememberLazyListState()
+     val titleBackdrop = rememberTitleBackdrop()
+     val showSmallTitle = rememberShowSmallTitle(rememberAlpha(state), state)
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyOnlinePlaylistDetailPage.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyOnlinePlaylistDetailPage.kt
+@@ -44,7 +44,6 @@
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.Color
+-import androidx.compose.ui.platform.LocalConfiguration
+ import androidx.compose.ui.text.input.TextFieldValue
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
+@@ -53,6 +52,7 @@
+ import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
+ import com.lladlam.melox.core.model.SearchSong
+ import com.lladlam.melox.ui.glass.MeloXSymbol
++import com.lladlam.melox.ui.layout.rememberMeloXWindowInfo
+ import com.lladlam.melox.ui.sonify.IndexedListResult
+ import com.lladlam.melox.ui.sonify.LocalTitlePageBackdrop
+ import com.lladlam.melox.ui.sonify.MochiIndexBar
+@@ -97,7 +97,9 @@
+     val scope = rememberCoroutineScope()
+     val search = rememberSonifyPageSearch(resetKey = target.summary.id)
+     BackHandler(enabled = search.expanded) { search.dismiss() }
+-    val isWide = LocalConfiguration.current.screenWidthDp >= 600
++    // 宽版式按**所在 pane** 的宽度判定（同一 600dp 门槛）：平板分栏时整窗很宽但右栏可能只有 360dp，
++    // 若仍看 `LocalConfiguration.screenWidthDp` 会把窄栏误判成宽版。
++    val isWide = rememberMeloXWindowInfo().supportsTwoPane
+     val state = rememberLazyListState()
+     val titleBackdrop = rememberTitleBackdrop()
+     val showSmallTitle = rememberShowSmallTitle(rememberAlpha(state), state)
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyPlaylistsPage.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/sonify/library/SonifyPlaylistsPage.kt
+@@ -11,9 +11,11 @@
+ 
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.aspectRatio
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.height
+@@ -44,6 +46,7 @@
+ import androidx.compose.ui.unit.sp
+ import com.lladlam.melox.ui.glass.MeloXSymbol
+ import com.lladlam.melox.ui.glass.MeloXSymbolIcon
++import com.lladlam.melox.ui.layout.rememberMeloXWindowInfo
+ import com.lladlam.melox.ui.sonify.Title
+ import com.lladlam.melox.ui.sonify.rememberIndexScrollOffsetPx
+ import com.lladlam.melox.ui.sonify.scrollToIndexedItem
+@@ -77,6 +80,10 @@
+         )
+     }
+     val sorted = indexed.sortedItems
++    // 平板多栏（`catalogColumns > 1`）：80dp 行列表换成方形封面网格，按列数切块成行；
++    // 字母索引条给的是「第几个条目」⇒ 网格里对应「第 target / columns 行」。
++    val columns = rememberMeloXWindowInfo().catalogColumns
++    val rows = remember(sorted, columns) { if (columns > 1) sorted.chunked(columns) else emptyList() }
+     val listState = rememberLazyListState()
+     val scope = rememberCoroutineScope()
+     val topBarHeightPx = rememberIndexScrollOffsetPx()
+@@ -118,10 +125,59 @@
+         indexBarLabels = indexed.labels,
+         onIndexSelect = { index ->
+             val target = indexed.firstItemIndices.getOrNull(index) ?: return@Title
+-            scope.launch { listState.scrollToIndexedItem(1 + target, topBarHeightPx) }
++            scope.launch { listState.scrollToIndexedItem(1 + target / columns, topBarHeightPx) }
+         },
+     ) {
+-        itemsIndexed(
++        if (columns > 1) {
++            itemsIndexed(
++                rows,
++                key = { index, row -> "playlist-row-$index-${row.first().summary.id}" },
++                contentType = { _, _ -> "playlist_grid_row" },
++            ) { _, row ->
++                Row(
++                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
++                    horizontalArrangement = Arrangement.spacedBy(14.dp),
++                ) {
++                    row.forEach { target ->
++                        // 与单栏行一致：记录封面矩形供卡片展开动画起步，展开途中隐藏源封面。
++                        var artworkBounds by remember(target.summary.id) { mutableStateOf(Rect.Zero) }
++                        Column(Modifier.weight(1f).clickable {
++                            if (onOpenPlaylistWithBounds != null) {
++                                onOpenPlaylistWithBounds(target, artworkBounds)
++                            } else {
++                                onOpenPlaylist(target)
++                            }
++                        }) {
++                            SonifyArtwork(
++                                url = target.summary.coverUrl,
++                                modifier = Modifier
++                                    .fillMaxWidth()
++                                    .aspectRatio(1f)
++                                    .onGloballyPositioned { artworkBounds = it.boundsInRootUnclipped() }
++                                    .graphicsLayer { alpha = if (sourceArtworkHiddenKey == target.expandKey()) 0f else 1f },
++                                cornerRadius = 10.dp,
++                                contentDescription = target.summary.name,
++                            )
++                            Text(
++                                text = target.summary.name,
++                                modifier = Modifier.padding(top = 6.dp),
++                                maxLines = 2,
++                                overflow = TextOverflow.Ellipsis,
++                                fontSize = 14.sp,
++                            )
++                            Text(
++                                text = "${target.summary.trackCount} 首",
++                                modifier = Modifier.alpha(0.5f),
++                                maxLines = 1,
++                                overflow = TextOverflow.Ellipsis,
++                                fontSize = 12.sp,
++                            )
++                        }
++                    }
++                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
++                }
++            }
++        } else itemsIndexed(
+             sorted,
+             key = { index, item -> "playlist-$index-${item.summary.id}" },
+             contentType = { _, _ -> "playlist_item" },
