@@ -1,0 +1,494 @@
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/core/update/MeloXUpdateClient.kt b/android/app/src/main/kotlin/com/lladlam/melox/core/update/MeloXUpdateClient.kt
+index 55226f6..01c241d 100644
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/update/MeloXUpdateClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/update/MeloXUpdateClient.kt
+@@ -17,7 +17,6 @@ import okhttp3.CacheControl
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+ import org.json.JSONArray
+-import org.json.JSONException
+ import org.json.JSONObject
+ 
+ data class MeloXReleaseAsset(
+@@ -61,52 +60,20 @@ class MeloXUpdateClient(
+     private val routing = routing ?: context?.let { MeloXGitHubRouting(it, httpClient) }
+ 
+     suspend fun latestStableRelease(forceSourceBenchmark: Boolean = false): MeloXRelease = withContext(Dispatchers.IO) {
+-        // Only the manifest goes through LightCDN; APK URLs remain independent.
+-        val cdn = tryMirrorManifest(CdnManifestUrl, forceSourceBenchmark)
+-        if (!forceSourceBenchmark && cdn != null && isNewerThanInstalled(cdn.version)) {
+-            return@withContext cdn
+-        }
+-        // A valid but old CDN cache entry must not hide a newer mirror revision.
+-        // Manual checks compare both mirrors even if the CDN already offers an update.
+-        val mirror = tryMirrorManifest(MirrorManifestUrl, forceSourceBenchmark)
+-        if (mirror != null && (cdn == null || !isNewer(cdn.version, mirror.version))) return@withContext mirror
+-        if (cdn != null) return@withContext cdn
+-
+-        val router = requireNotNull(routing) { "Context is required for update requests" }
+-        var lastError: Throwable? = null
+-        val sources = router.candidates(forceSourceBenchmark)
+-        for (source in sources) {
+-            val request = Request.Builder()
+-                .url(router.routedUrl(source, GitHubReleasesUrl))
+-                .header("Accept", "application/vnd.github+json")
+-                .header("User-Agent", "MeloX-Android")
+-                .build()
+-            val result = runCatching {
+-                router.client(source).newCall(request).execute().use { response ->
+-                    if (!response.isSuccessful) throw IOException("${source.label} HTTP ${response.code}")
+-                    parseReleases(response.body.string())
+-                        ?: throw IOException("${source.label} 没有可用的 Android Release")
+-                }
+-            }
+-            result.getOrNull()?.let { return@withContext it }
+-            lastError = result.exceptionOrNull()
+-        }
+-        for (source in sources) {
+-            val request = Request.Builder()
+-                .url(router.routedUrl(source, MeloXGitHubRouting.UpdateManifestUrl))
+-                .header("Accept", "application/json")
+-                .header("User-Agent", "MeloX-Android")
+-                .build()
+-            val result = runCatching {
+-                router.client(source).newCall(request).execute().use { response ->
+-                    if (!response.isSuccessful) throw IOException("${source.label} HTTP ${response.code}")
+-                    parseManifest(response.body.string())
+-                }
++        val request = Request.Builder()
++            .url(GitHubReleasesUrl)
++            .header("Accept", "application/vnd.github+json")
++            .header("User-Agent", "MeloSnow-Android")
++            .header(RetryInterceptor.NO_RETRY_HEADER, "true")
++            .apply { if (forceSourceBenchmark) cacheControl(CacheControl.FORCE_NETWORK) }
++            .build()
++        httpClient.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()
++            .newCall(request).execute().use { response ->
++                if (!response.isSuccessful) throw IOException("GitHub HTTP ${response.code}")
++                val body = response.body.byteStream().readBoundedBytes(4 * 1024 * 1024)
++                parseReleases(body.toString(Charsets.UTF_8), productionOnly = true)
++                    ?: throw IOException("没有可用的弥雪正式安装包")
+             }
+-            result.getOrNull()?.let { return@withContext it }
+-            lastError = result.exceptionOrNull()
+-        }
+-        throw IOException("更新检查失败：${lastError?.message ?: "所有 GitHub 源均不可用"}")
+     }
+ 
+     /**
+@@ -174,14 +141,13 @@ class MeloXUpdateClient(
+         val expectedHash = release.apkSha256?.trim()?.lowercase()
+             ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+             ?: throw IOException("更新包缺少有效 SHA-256，已拒绝安装")
+-        release.apkUrl ?: return@withContext null
+-        val url = downloadUrl(release) ?: return@withContext null
++        val url = release.apkUrl ?: return@withContext null
++        require(url.startsWith(ReleaseDownloadPrefix)) { "更新包来源无效" }
+         val fileName = release.apkName?.trim()?.takeIf { it.matches(Regex("[A-Za-z0-9._-]+")) }
+             ?: "MeloSnow-${release.version}.apk"
+         val directory = File(context.filesDir, "melox_downloads").apply { mkdirs() }
+-        val target = File(directory, fileName)
+-        val partial = File(directory, "$fileName.part")
+-        partial.delete()
++        val target = File(directory, "${release.version}-$fileName")
++        val partial = File.createTempFile("update-", ".part", directory)
+         val request = Request.Builder()
+             .url(url)
+             .header("Accept", "application/vnd.android.package-archive")
+@@ -223,7 +189,6 @@ class MeloXUpdateClient(
+                 val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+                 if (actualHash != expectedHash) throw IOException("APK SHA-256 校验失败")
+             }
+-            target.delete()
+             if (!partial.renameTo(target)) throw IOException("无法保存已校验的 APK")
+             target
+         } catch (error: Throwable) {
+@@ -242,47 +207,6 @@ class MeloXUpdateClient(
+         router.routedUrl(source, DevBuildPageUrl)
+     }
+ 
+-    private fun tryMirrorManifest(url: String, revalidate: Boolean): MeloXRelease? =
+-        try {
+-            fetchMirrorManifest(url, revalidate)
+-        } catch (_: IOException) {
+-            null
+-        } catch (_: JSONException) {
+-            null
+-        } catch (_: IllegalArgumentException) {
+-            null
+-        }
+-
+-    /** Small manifest fetch; only the CDN uses the compressed-cache-isolated variant. */
+-    private fun fetchMirrorManifest(url: String, revalidate: Boolean): MeloXRelease {
+-        val isCdn = url == CdnManifestUrl
+-        val request = Request.Builder()
+-            .url(url)
+-            .header("Accept", "application/json")
+-            .header("User-Agent", "MeloX-Android")
+-            .header(RetryInterceptor.NO_RETRY_HEADER, "true")
+-            .cacheControl(if (revalidate) CacheControl.FORCE_NETWORK else ManifestCacheControl)
+-            .apply { if (isCdn) header("Accept-Encoding", "identity") }
+-            .build()
+-        val client = httpClient.newBuilder()
+-            .followSslRedirects(false)
+-            .connectTimeout(3, TimeUnit.SECONDS)
+-            .readTimeout(6, TimeUnit.SECONDS)
+-            .callTimeout(if (isCdn) 3 else 8, TimeUnit.SECONDS)
+-            .build()
+-        return client.newCall(request).execute().use { response ->
+-            if (!response.isSuccessful) throw IOException("mirror HTTP ${response.code}")
+-            val encoding = response.header("Content-Encoding")
+-            if (encoding != null && !encoding.equals("identity", ignoreCase = true)) {
+-                throw IOException("Unsupported manifest Content-Encoding: $encoding")
+-            }
+-            val body = response.body.byteStream().readBoundedBytes(MaxMirrorManifestBytes)
+-            // Some edges have returned compressed bytes without Content-Encoding. Do not treat
+-            // an HTTP 200 as success unless the entire body parses as a supported manifest.
+-            parseManifest(body.toString(Charsets.UTF_8).removePrefix("\uFEFF"))
+-        }
+-    }
+-
+     internal fun parseManifest(body: String, supportedAbis: List<String> = Build.SUPPORTED_ABIS.orEmpty().toList()): MeloXRelease {
+         val value = JSONObject(body)
+         val version = value.getString("version").trim()
+@@ -342,7 +266,11 @@ class MeloXUpdateClient(
+         )
+     }
+ 
+-    internal fun parseReleases(body: String, supportedAbis: List<String> = Build.SUPPORTED_ABIS.orEmpty().toList()): MeloXRelease? {
++    internal fun parseReleases(
++        body: String,
++        supportedAbis: List<String> = Build.SUPPORTED_ABIS.orEmpty().toList(),
++        productionOnly: Boolean = false,
++    ): MeloXRelease? {
+         val releases = JSONArray(body)
+         return (0 until releases.length())
+             .asSequence()
+@@ -353,24 +281,36 @@ class MeloXUpdateClient(
+                 val tag = normalizeReleaseTag(rawTag) ?: return@mapNotNull null
+                 val pageUrl = value.optString("html_url").trim()
+                 if (TrustedReleasePagePrefixes.none { pageUrl.startsWith(it) }) return@mapNotNull null
++                if (productionOnly && (!BUILD_TAG.matches(rawTag) ||
++                    pageUrl != "${ReleasePagePrefix}tag/$rawTag"
++                )) return@mapNotNull null
+                 val assets = value.optJSONArray("assets")?.let { array ->
+                     (0 until array.length()).mapNotNull assetLoop@ { index ->
+                         val asset = array.optJSONObject(index) ?: return@assetLoop null
+                         val name = asset.optString("name").trim()
+                         val url = asset.optString("browser_download_url").trim()
+-                        if (!name.endsWith(".apk", ignoreCase = true) || !url.startsWith(ReleaseDownloadPrefix)) {
++                        if (!name.endsWith(".apk", ignoreCase = true) ||
++                            TrustedReleaseDownloadPrefixes.none { url.startsWith(it) }
++                        ) {
+                             return@assetLoop null
+                         }
++                        val digest = asset.optString("digest").removePrefix("sha256:")
++                        val bytes = asset.optLong("size", 0L)
++                        if (productionOnly && (name !in ProductionApkNames ||
++                            url != "$ReleaseDownloadPrefix$rawTag/$name" ||
++                            !Sha256.matches(digest) || bytes <= 0L
++                        )) return@assetLoop null
+                         MeloXReleaseAsset(
+                             abi = apkAbi(name),
+                             name = name,
+                             url = url,
+-                            sha256 = asset.optString("digest").removePrefix("sha256:"),
+-                            bytes = asset.optLong("size", 0L),
++                            sha256 = digest,
++                            bytes = bytes,
+                         )
+                     }
+                 }.orEmpty()
+                 val selected = selectApk(assets, supportedAbis)
++                if (productionOnly && selected == null) return@mapNotNull null
+                 (versionParts(tag) ?: return@mapNotNull null) to MeloXRelease(
+                     version = tag,
+                     name = value.optString("name").ifBlank { tag },
+@@ -485,12 +425,9 @@ class MeloXUpdateClient(
+         return "${MeloXVersion.name}-v${build.groupValues[1]}"
+     }
+     private companion object {
+-        // Stable cache variant isolates this request from old entries with broken content encoding.
+-        const val CdnManifestUrl = "https://mdl-cdn.lladlam.top/app/update.json?format=identity"
+-        const val MaxMirrorManifestBytes = 128 * 1024
+-        val ManifestCacheControl = CacheControl.Builder().maxAge(60, TimeUnit.SECONDS).build()
+         val RevisionSuffix = Regex("-v([1-9][0-9]*)(?:-security)?$", RegexOption.IGNORE_CASE)
+-        const val MirrorManifestUrl = "https://mdl.lladlam.top/app/update.json"
++        val ProductionApkNames = setOf("app-arm64-v8a-release.apk", "app-universal-release.apk")
++        val Sha256 = Regex("[0-9a-fA-F]{64}")
+         const val GitHubReleasesUrl = "https://api.github.com/repos/stdinin/MeloSnow/releases?per_page=100"
+         const val GitHubBranchUrl = "https://api.github.com/repos/stdinin/MeloSnow/branches/main"
+         const val DevBuildPageUrl =
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt b/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt
+index e4c2930..1685ccf 100644
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt
+@@ -974,13 +974,6 @@ fun MeloXApp(
+         val client = MeloXUpdateClient(context)
+         runCatching { client.latestStableRelease() }.getOrNull()?.let { release ->
+             MeloXSettingsPreferences.setString(context, "update_last_check_ms", now.toString())
+-            // 🔴 2026-12-13（用户：「去除更新弹窗」）：**不再弹普通版本更新提示**。
+-            //   此前查到新版本就 `availableUpdate = release`，首页一开就被「发现 MeloX x.y.z」
+-            //   弹窗打断（真机每次冷启动都出现）。现在只保留**安全强制更新**这一条通道
+-            //   （由远端配置 `securityUpdate.enabled` + `release.securityCritical` 双闸门控制，
+-            //   默认关闭 ⇒ 常规使用完全不打扰）。
+-            // 比较时带上本机 BUILD_REV，同一版本线的重发包不会误判。
+-            //   ⛔ 仍然不设 `availableUpdate`（fork 明令不弹普通更新）。
+             if (!client.isNewerThanInstalled(release.version)) {
+                 availableUpdate = null
+             } else if (forceSecurityUpdates && release.securityCritical) {
+@@ -3191,8 +3184,6 @@ fun MeloXApp(
+                 },
+             )
+         }
+-        // 🔴 2026-12-13（用户：「去除更新弹窗」）：普通版本更新弹窗已移除，
+-        //   只剩下面这条**安全强制更新**（`forcedUpdate`，默认不触发）。
+         forcedUpdate?.takeIf {
+             onboardingPage < 0 && !cloudControlChoicePending &&
+                 !appearancePickerVisible && pendingRemoteNotice == null
+@@ -3206,9 +3197,11 @@ fun MeloXApp(
+                 onConfirm = {
+                     playerScope.launch {
+                         updateBusy = true
+-                        // Forced updates always use the complete APK, never a delta patch.
+-                        openUpdateTarget(context, release)
+-                        updateBusy = false
++                        try {
++                            openUpdateTarget(context, release)
++                        } finally {
++                            updateBusy = false
++                        }
+                     }
+                 },
+                 busy = updateBusy,
+@@ -3227,9 +3220,11 @@ fun MeloXApp(
+                 onConfirm = {
+                     playerScope.launch {
+                         updateBusy = true
+-                        openUpdateTarget(context, release)
+-                        updateBusy = false
+-                        availableUpdate = null
++                        try {
++                            if (openUpdateTarget(context, release)) availableUpdate = null
++                        } finally {
++                            updateBusy = false
++                        }
+                     }
+                 },
+                 busy = updateBusy,
+@@ -3332,38 +3327,32 @@ private fun MeloXAppDialog(
+     }
+ }
+ 
+-/**
+- * Resolve the preferred GitHub route, then open it with an explicit
+- * NEW_TASK. The old code swallowed ActivityNotFoundException, which looked
+- * exactly like "the button does nothing" on some OEM launchers.
+- */
+-private suspend fun openUpdateTarget(context: android.content.Context, release: MeloXRelease) {
++/** Downloads the verified APK, or opens the GitHub release page if unavailable. */
++internal suspend fun openUpdateTarget(context: android.content.Context, release: MeloXRelease): Boolean {
+     val client = MeloXUpdateClient(context)
+-    val apk = withTimeoutOrNull(180_000) {
+-        runCatching { client.downloadApk(context, release) }.getOrNull()
++    val apk = try {
++        if (release.apkUrl != null) client.downloadApk(context, release) else null
++    } catch (e: java.io.IOException) {
++        Log.w("MeloSnowUpdate", "APK download failed", e)
++        Toast.makeText(context, "下载或校验失败，已改用发布页", Toast.LENGTH_SHORT).show()
++        null
+     }
+     if (apk != null) {
+-        if (!MeloXApkDelta.launchInstaller(context, apk)) {
+-            Toast.makeText(context, "请在系统设置中允许安装未知应用，然后返回弥雪再次点击更新", Toast.LENGTH_LONG).show()
++        val launched = MeloXApkDelta.launchInstaller(context, apk)
++        if (!launched) {
++            Toast.makeText(context, "无法打开安装器，请确认已允许弥雪安装应用", Toast.LENGTH_LONG).show()
+         }
+-        return
++        return launched
+     }
+-    val target = withTimeoutOrNull(10_000) {
+-        runCatching { client.downloadUrl(release) }.getOrNull()
+-    } ?: release.apkUrl ?: release.pageUrl
+-    fun launch(url: String): Boolean = runCatching {
++    return runCatching {
+         context.startActivity(
+-            Intent(Intent.ACTION_VIEW, Uri.parse(url))
++            Intent(Intent.ACTION_VIEW, Uri.parse(release.pageUrl))
+                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+         )
+         true
+-    }.getOrDefault(false)
+-    var launched = launch(target)
+-    if (!launched && target != release.pageUrl) {
+-        launched = launch(release.pageUrl)
+-    }
+-    if (!launched) {
++    }.getOrElse {
+         Toast.makeText(context, "无法打开下载链接，请在浏览器访问 ${release.pageUrl}", Toast.LENGTH_LONG).show()
++        false
+     }
+ }
+ 
+@@ -3381,7 +3370,7 @@ private fun MeloXUpdateDialog(
+     // panel instead of pushing the buttons off screen.
+     MeloXAlertDialog(
+         visible = true,
+-        dismissEnabled = !forced,
++        dismissEnabled = !forced && !busy,
+         onDismiss = onLater,
+         title = if (forced) "必须更新" else stringResource(R.string.app_update_found, release.version),
+         maxHeightFraction = 0.92f,
+@@ -3425,6 +3414,7 @@ private fun MeloXUpdateDialog(
+             if (!forced) {
+                 MeloXGlassButton(
+                     onClick = { close(onLater) },
++                    enabled = !busy,
+                     modifier = Modifier.widthIn(min = DialogActionButtonMinWidth),
+                     style = MeloXGlassButtonStyle.Plain,
+                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+@@ -3432,15 +3422,18 @@ private fun MeloXUpdateDialog(
+                 Spacer(Modifier.width(10.dp))
+             }
+             MeloXGlassButton(
+-                onClick = { if (forced) onConfirm() else close(onConfirm) },
++                onClick = onConfirm,
++                enabled = !busy,
+                 modifier = Modifier.widthIn(min = DialogActionButtonMinWidth),
+                 style = MeloXGlassButtonStyle.BorderedProminent,
+                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+             ) {
+                 Text(
+-                    if (downloadAvailable) {
+-                        if (forced) "下载完整 APK" else stringResource(R.string.app_update_download)
+-                    } else stringResource(R.string.app_update_view),
++                    when {
++                        busy -> "正在下载…"
++                        downloadAvailable -> "下载并安装"
++                        else -> stringResource(R.string.app_update_view)
++                    },
+                     maxLines = 1,
+                     overflow = TextOverflow.Ellipsis,
+                 )
+diff --git a/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/SettingsScreen.kt b/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/SettingsScreen.kt
+index e8e4c8e..8ec5aed 100644
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/SettingsScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/SettingsScreen.kt
+@@ -4835,6 +4835,7 @@ private fun AboutSettings(context: android.content.Context) {
+     var showResetDeviceId by remember { mutableStateOf(false) }
+     var release by remember { mutableStateOf<MeloXRelease?>(null) }
+     var updateStatus by remember { mutableStateOf<String?>(null) }
++    var downloadingUpdate by remember { mutableStateOf(false) }
+     var versionTapCount by remember { mutableIntStateOf(0) }
+     var lastVersionTapAt by remember { mutableStateOf(0L) }
+     var showCatEgg by remember { mutableStateOf(false) }
+@@ -5111,11 +5112,21 @@ private fun AboutSettings(context: android.content.Context) {
+             }
+             Spacer(Modifier.height(10.dp))
+         }
+-        SettingsActionButton(if (available.apkUrl != null) "下载 ${available.version} APK" else "打开 ${available.version} 发布页") {
+-            scope.launch {
+-                val target = runCatching { updateClient.downloadUrl(available) }.getOrNull() ?: available.pageUrl
+-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
+-                    .onFailure { updateStatus = it.message ?: "无法打开下载链接" }
++        val downloadLabel = when {
++            downloadingUpdate -> "正在下载…"
++            available.apkUrl != null -> "下载并安装 ${available.version}"
++            else -> "打开 ${available.version} 发布页"
++        }
++        SettingsActionButton(downloadLabel) {
++            if (!downloadingUpdate) {
++                downloadingUpdate = true
++                scope.launch {
++                    try {
++                        com.lladlam.melox.ui.openUpdateTarget(context, available)
++                    } finally {
++                        downloadingUpdate = false
++                    }
++                }
+             }
+         }
+         if (available.notes.isNotBlank()) {
+diff --git a/android/app/src/test/kotlin/com/lladlam/melox/core/update/MeloXUpdateClientTest.kt b/android/app/src/test/kotlin/com/lladlam/melox/core/update/MeloXUpdateClientTest.kt
+index 9030c22..b30739b 100644
+--- a/android/app/src/test/kotlin/com/lladlam/melox/core/update/MeloXUpdateClientTest.kt
++++ b/android/app/src/test/kotlin/com/lladlam/melox/core/update/MeloXUpdateClientTest.kt
+@@ -179,22 +179,36 @@ class MeloXUpdateClientTest {
+     }
+ 
+     @Test
+-    fun misleadingHttp200FallsBackToMdl() = runBlocking {
+-        val seen = mutableListOf<Request>()
+-        val client = mirrorClient(seen, byteArrayOf(0x28, 0xb5.toByte(), 0x2f, 0xfd.toByte()), "0.8.0-v3")
+-        assertEquals("0.8.0-v3", client.latestStableRelease().version)
+-        assertEquals(listOf("mdl-cdn.lladlam.top", "mdl.lladlam.top"), seen.map { it.url.host })
+-        assertEquals("identity", seen.first().header("Accept-Encoding"))
+-        assertEquals("identity", seen.first().url.queryParameter("format"))
+-    }
+-
+-    @Test
+-    fun manualCheckRevalidatesAndDoesNotStopAtOlderCdnRevision() = runBlocking {
++    fun productionUpdatesSkipPreviewDraftAndIncompleteBuilds() {
++        val body = """[
++            ${buildRelease(304, "app-universal-debug.apk")},
++            ${buildRelease(303, "app-universal-release.apk", draft = true)},
++            ${buildRelease(302, "app-universal-release.apk", digest = "")},
++            ${buildRelease(301, "app-arm64-v8a-release.apk")},
++            ${buildRelease(300, "app-universal-release.apk")}
++        ]"""
++        val arm64 = requireNotNull(client.parseReleases(body, listOf("arm64-v8a"), productionOnly = true))
++        assertTrue(arm64.version.endsWith("-v301"))
++        assertEquals("a".repeat(64), arm64.apkSha256)
++        val x86 = requireNotNull(client.parseReleases(body, listOf("x86_64"), productionOnly = true))
++        assertTrue(x86.version.endsWith("-v300"))
++        assertEquals("app-universal-release.apk", x86.apkName)
++    }
++
++    @Test
++    fun manualCheckRevalidatesMeloSnowReleases() = runBlocking {
+         val seen = mutableListOf<Request>()
+-        val client = mirrorClient(seen, manifest("0.8.0-v3"), "0.8.0-v4")
+-        assertEquals("0.8.0-v4", client.latestStableRelease(forceSourceBenchmark = true).version)
+-        assertEquals(2, seen.size)
+-        assertTrue(seen.all { it.cacheControl.noCache })
++        val client = MeloXUpdateClient(httpClient = OkHttpClient.Builder().addInterceptor { chain ->
++            val request = chain.request()
++            seen += request
++            Response.Builder()
++                .request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
++                .body("[${buildRelease(301, "app-universal-release.apk")}]".toResponseBody("application/json".toMediaType()))
++                .build()
++        }.build())
++        assertTrue(client.latestStableRelease(forceSourceBenchmark = true).version.endsWith("-v301"))
++        assertEquals("/repos/stdinin/MeloSnow/releases", seen.single().url.encodedPath)
++        assertTrue(seen.single().cacheControl.noCache)
+     }
+ 
+     @Test
+@@ -209,19 +223,11 @@ class MeloXUpdateClientTest {
+         assertEquals(0L, release.apkBytes)
+     }
+ 
+-    private fun mirrorClient(seen: MutableList<Request>, cdnBody: ByteArray, mdlVersion: String) =
+-        MeloXUpdateClient(httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+-            val request = chain.request()
+-            seen += request
+-            Response.Builder()
+-                .request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+-                .body((if (request.url.host == "mdl-cdn.lladlam.top") cdnBody else manifest(mdlVersion))
+-                    .toResponseBody("application/json".toMediaType()))
+-                .build()
+-        }.build())
+-
+-    private fun manifest(version: String) =
+-        """{"version":"$version","pageUrl":"https://github.com/MeloX-Third/MeloX-Android/releases/tag/$version","apkUrl":"https://mdl.lladlam.top/app/$version/MeloX.apk"}"""
+-            .toByteArray(Charsets.UTF_8)
++    private fun buildRelease(number: Int, name: String, draft: Boolean = false, digest: String = "a".repeat(64)): String {
++        val prefix = "https://github.com/stdinin/MeloSnow/releases"
++        return """{"tag_name":"build-$number","draft":$draft,"html_url":"$prefix/tag/build-$number","assets":[
++            {"name":"$name","browser_download_url":"$prefix/download/build-$number/$name","digest":"sha256:$digest","size":123}
++        ]}"""
++    }
+ 
+ }
