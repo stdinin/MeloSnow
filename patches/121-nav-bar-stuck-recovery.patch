@@ -1,0 +1,95 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt
+@@ -396,7 +396,20 @@
+     fun launchNeteaseLogin(returnTab: AppTab) {
+         detailPaneState.openLogin(hostContext) { selectedTab = returnTab }
+     }
+-    var tabBarMinimized by rememberSaveable { mutableStateOf(false) }
++    // 🔴 2027-01-01（用户：「导航栏莫名其妙没有了，怎么也触发不了」，手机和平板都有）：
++    //   收缩态**不跨进程/重建恢复**。此前 rememberSaveable 会把 minimized=true 存进
++    //   savedState，进程被杀后回来、或 Activity 重建后，底栏一进门就是收缩态；
++    //   一旦圆球那一帧没画出来（玻璃背板未就绪/转屏几何错帧），用户看到的就是
++    //   「导航栏凭空消失」，且没有任何可见的展开入口。冷启动/重建一律展开，
++    //   收缩只由当次会话内的滚动触发。
++    var tabBarMinimized by remember { mutableStateOf(false) }
++    // 详情页栈清空（从歌单/设置等子页返回一级页）时强制展开：子页期间底栏被
++    // chrome 闸门卸载，返回后若仍停在收缩态，用户在一级页找不到导航入口，
++    // 下滑展开又受列表位置限制（见 onPostScroll 的过滚处理），容易卡死。
++    val detailPagesEmpty = detailPaneState.pages.isEmpty()
++    LaunchedEffect(detailPagesEmpty) {
++        if (detailPagesEmpty) tabBarMinimized = false
++    }
+     // 🔴 2026-12-14（用户：「进入搜索页不隐藏，一定是要点击搜索框才隐藏，点击搜索框的 x 后，
+     //   回到一级界面，然后又出现」）：横屏顶部 tab 栏的可见性判据 = **搜索框输入态**。
+     //   ⛔ 不是 `selectedTab == AppTab.Search`：点顶部搜索图标只是进搜索页的一级界面
+@@ -1042,7 +1055,16 @@
+                 //     锁定后继续滚不再变化；反向则直接回 0 展开（`setEndpoint(compact=false)`）。
+                 //   · 连续值只喂「5% 跟手缩放」，胶囊→圆球的 morph 由布尔端点走 .3s 弹簧
+                 //     —— 两条时钟分开，才是 Gla 那种"跟手微缩 + 到点脆落位"的观感。
+-                val delta = -consumed.y
++                // 🔴 2027-01-01（「导航栏没了怎么也触发不了」根因之一）：展开方向必须
++                //   把**未被列表消费的过滚量**也算进去。列表已经在顶部时手指下滑，
++                //   子级 consumed.y = 0、位移全在 available.y 里；此前只读 consumed
++                //   ⇒ 在页面顶部怎么下拉都累积不到 64dp，收缩态永远展不开。
++                //   收缩方向仍只读 consumed，避免在列表底部过滚上拉误触发收缩。
++                val delta = if (tabBarMinimized && available.y > 0f) {
++                    -(consumed.y + available.y)
++                } else {
++                    -consumed.y
++                }
+                 if (delta > 0f) {
+                     if (!tabBarMinimized) {
+                         tabBarCompactProgress =
+@@ -2381,6 +2403,22 @@
+                             }
+                     },
+                 )
++                // 🔴 2027-01-01（「导航栏没了怎么也触发不了」兜底）：收缩态在屏幕
++                //   最底部留一条 28dp 的隐形触发区，点一下即展开。正常情况下圆球
++                //   本身可点展开；但圆球一旦因玻璃背板/转屏几何问题没画出来，
++                //   这条触发区保证用户永远有办法把导航栏叫回来，不必杀进程。
++                //   只在竖屏非分屏的收缩态挂载，展开后立即卸载，不挡任何内容点击。
++                if (tabBarMinimized && !chromeSplit && !chromeLandscape) {
++                    Box(
++                        Modifier
++                            .align(Alignment.BottomCenter)
++                            .fillMaxWidth()
++                            .height(28.dp)
++                            .pointerInput(Unit) {
++                                detectTapGestures { tabBarMinimized = false }
++                            },
++                    )
++                }
+                 } // glasmio LocalGlasmioBackdrop
+                 } // BottomBarToneTheme
+                 } // LocalMeloXBackdrop
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXListDetailLayout.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXListDetailLayout.kt
+@@ -66,6 +66,7 @@
+ import com.lladlam.melox.ui.messages.MeloXMessagesActivity
+ import com.lladlam.melox.ui.podcast.MeloXPodcastScreen
+ import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.delay
+ import kotlinx.coroutines.launch
+ 
+ internal fun meloXUsesListDetail(configuration: Configuration, enabled: Boolean): Boolean =
+@@ -386,6 +387,19 @@
+         LaunchedEffect(shown, settled) {
+             if (!shown && settled) onBack()
+         }
++        // 🔴 2027-01-01（「导航栏莫名其妙没有了，怎么也触发不了」）：关闭兜底。
++        //   页面出栈此前只靠「退出过渡 settled」这一条路径；过渡一旦被打断/
++        //   动画时长缩放异常/转屏重组吃掉 settled 信号，page 就永久留在栈里：
++        //   内容已经滑出屏外看不见，但 pages 非空 ⇒ MeloXApp 的 chrome 闸门
++        //   把整棵底栏卸载，一级页上导航栏凭空消失且滚动/点击都叫不回来。
++        //   关闭开始 900ms 后无条件出栈（退出 tween 350ms，含动画缩放余量）；
++        //   pop 本身幂等，正常路径先出栈时这里只是空转。
++        LaunchedEffect(closing) {
++            if (closing) {
++                delay(900L)
++                onBack()
++            }
++        }
+         PredictiveBackHandler(enabled = isTopPage && !closing) { events ->
+             try {
+                 events.collect { progress.snapTo(it.progress) }
