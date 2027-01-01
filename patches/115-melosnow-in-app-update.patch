@@ -195,7 +195,7 @@
 +    var availableUpdate by remember { mutableStateOf<MeloXRelease?>(null) }
 +    var updateBusy by remember { mutableStateOf(false) }
      val remoteConfigStatus by MeloXRemoteConfigRuntime.status.collectAsState()
-@@ -971,14 +974,18 @@ fun MeloXApp(
+@@ -971,17 +974,20 @@ fun MeloXApp(
          val client = MeloXUpdateClient(context)
          runCatching { client.latestStableRelease() }.getOrNull()?.let { release ->
              MeloXSettingsPreferences.setString(context, "update_last_check_ms", now.toString())
@@ -210,6 +210,7 @@
 -                forceSecurityUpdates && release.securityCritical
 -            ) {
 -                MeloXForcedUpdate.require(release)
+-            }
 +            if (!client.isNewerThanInstalled(release.version)) {
 +                availableUpdate = null
 +            } else if (forceSecurityUpdates && release.securityCritical) {
@@ -218,6 +219,8 @@
 +            } else {
 +                availableUpdate = release
 +            }
+         }
+     }
 @@ -3200,7 +3200,10 @@ fun MeloXApp(
                  onConfirm = {
                      playerScope.launch {
