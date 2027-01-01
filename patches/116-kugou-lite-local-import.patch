@@ -1,0 +1,31 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/PlaylistMigration.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/PlaylistMigration.kt
+@@ -29,7 +29,7 @@
+ 
+     suspend fun picker(source: SourceId): Picker = withContext(Dispatchers.IO) {
+         val platform = source.builtIn
+-        if (platform == null || platform !in setOf(MusicSource.Netease, MusicSource.QQMusic, MusicSource.Kugou, MusicSource.Kuwo)) {
++        if (platform == null || platform !in setOf(MusicSource.Netease, MusicSource.QQMusic, MusicSource.Kugou, MusicSource.KugouLite, MusicSource.Kuwo)) {
+             return@withContext Picker(playlists(source), null)
+         }
+         val provider = registry.require(source)
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/settings/PlaylistMigrationScreen.kt
+@@ -240,6 +240,7 @@
+                                 com.lladlam.melox.core.music.model.MusicSource.Netease,
+                                 com.lladlam.melox.core.music.model.MusicSource.QQMusic,
+                                 com.lladlam.melox.core.music.model.MusicSource.Kugou,
++                                com.lladlam.melox.core.music.model.MusicSource.KugouLite,
+                                 com.lladlam.melox.core.music.model.MusicSource.Kuwo,
+                             )
+                         ) {
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/FavoriteTracksCapability.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/music/provider/FavoriteTracksCapability.kt
+@@ -26,6 +26,7 @@
+         "喜欢的音乐",
+         "我的喜欢",
+         "我的收藏",
++        "默认收藏",
+         "liked songs",
+         "liked",
+         "favorites",
