@@ -1,0 +1,85 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteaseProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/netease/NeteaseProvider.kt
+@@ -29,6 +29,7 @@
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.withContext
+ import okhttp3.OkHttpClient
++import org.json.JSONArray
+ 
+ /**
+  * Compatibility adapter around the already migrated NetEase implementation.
+@@ -156,13 +157,20 @@
+         pageSize: Int,
+     ) = withContext(Dispatchers.IO) {
+         require(playlist.id.sourceId.builtIn == source && page > 0 && pageSize in 1..200)
++        // Anonymous public catalog only. Private-library rows and editable playlists
++        // carry account grants that must never be read through the guest transport.
++        require(playlist.privateLibraryScope == null && playlist.privateCollectionId == null &&
++            playlist.playlistWriteScope == null && playlist.isEditable != true) {
++            "NeteaseProvider.playlistDetail only opens public playlists"
++        }
+         val id = playlist.id.value.toLong()
+         val snapshot = publicPlaylistSnapshot?.takeIf {
+             page > 1 && it.id == id && System.nanoTime() - it.readAtNanos < 60_000_000_000L
+         }
+         val rows = snapshot?.rows ?: run {
+             val raw = searchClient.lxWy.playlist(id)
+-            val tracks = searchClient.lxSongs(raw.getJSONArray("tracks"))
++            // Restricted or empty playlists omit `tracks`; keep repeats and order as returned.
++            val tracks = searchClient.lxSongs(raw.optJSONArray("tracks") ?: JSONArray(), deduplicate = false)
+             publicPlaylistSnapshot = PublicPlaylistSnapshot(id, System.nanoTime(), tracks)
+             tracks
+         }
+@@ -188,9 +196,16 @@
+     override suspend fun artistDetail(artist: com.lladlam.melox.core.music.model.MusicArtistSummary, page: Int, pageSize: Int) =
+         withContext(Dispatchers.IO) {
+             require(artist.id.sourceId.builtIn == source)
+-            val rows = searchClient.lxWy.artist(artist.id.value.toLong(), page, pageSize)
+-            com.lladlam.melox.core.music.model.MusicArtistDetail(artist, lxTracks(searchClient.lxSongs(rows)),
+-                hasMore = rows.length() >= pageSize)
++            val pageResult = searchClient.lxWy.artistPage(artist.id.value.toLong(), page, pageSize)
++            val rows = searchClient.lxSongs(pageResult.songs)
++            val total = pageResult.total?.takeIf { it > 0L }
++            // The service's `more` wins, then the reported total; without either a
++            // full page is treated as having more.
++            val hasMore = pageResult.more
++                ?: total?.let { (page - 1L) * pageSize + pageResult.songs.length() < it }
++                ?: (pageResult.songs.length() >= pageSize)
++            com.lladlam.melox.core.music.model.MusicArtistDetail(artist, lxTracks(rows),
++                totalTracks = total, hasMore = hasMore)
+         }
+ 
+     override suspend fun lyrics(track: MusicTrack): LyricsDocument =
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseSearchClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/network/NeteaseSearchClient.kt
+@@ -119,8 +119,10 @@
+      * NetEase search embeds one object per quality tier (`hr`, `sq`, `h`, `m`,
+      * `l`). Some accounts/responses omit all of them, so no hint is better
+      * than claiming a tier the item may not actually have.
++     * [deduplicate] keeps the first row per song id; public playlists opt out so
++     * repeated tracks survive in their original order.
+      */
+-    internal fun lxSongs(songs: JSONArray, privileges: JSONArray? = null): List<SearchSong> {
++    internal fun lxSongs(songs: JSONArray, privileges: JSONArray? = null, deduplicate: Boolean = true): List<SearchSong> {
+         val privilegesById = buildMap<Long, JSONObject> {
+             if (privileges != null) for (index in 0 until privileges.length()) {
+                 val entry = privileges.optJSONObject(index) ?: continue
+@@ -128,7 +130,7 @@
+                 if (id > 0L) put(id, entry)
+             }
+         }
+-        return buildList<SearchSong> {
++        val rows = buildList<SearchSong> {
+             for (index in 0 until songs.length()) {
+                 val song = songs.optJSONObject(index) ?: continue
+                 val id = song.optLong("id", -1L)
+@@ -166,7 +168,8 @@
+                     ),
+                 )
+             }
+-        }.distinctBy { it.id }
++        }
++        return if (deduplicate) rows.distinctBy { it.id } else rows
+     }
+ 
+     private fun neteaseSearchQuality(song: JSONObject, privilege: JSONObject?): Pair<AudioQualityTier, Int?>? {

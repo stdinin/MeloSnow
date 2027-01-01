@@ -1,0 +1,53 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/kuwo/KuwoProvider.kt
+@@ -95,7 +95,7 @@
+ 
+     override suspend fun searchPlaylists(query: String, page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> {
+         val data = lxCatalog.search("playlist", query, page, pageSize)
+-        return kwPlaylistPage(data.getJSONArray("abslist"), page, pageSize, data.optLong("TOTAL", -1L))
++        return kwPlaylistPage(kwSearchRows(data), page, pageSize, data.optLong("TOTAL", -1L))
+     }
+ 
+     override suspend fun searchAlbums(query: String, page: Int, pageSize: Int) =
+--- a/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicCatalogClient.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/core/provider/qqmusic/QQMusicCatalogClient.kt
+@@ -307,15 +307,21 @@
+         if (id.isBlank()) return null
+         return MusicPlaylistSummary(
+             id = MusicResourceId(MusicSource.QQMusic, id),
+-            title = firstString(item, "dissname", "title", "name").ifBlank { "QQ音乐歌单" },
+-            artworkUrl = firstString(item, "imgurl", "imgUrl", "picurl", "logo", "cover").takeIf(String::isNotBlank)?.let(::secureUrl),
+-            creatorName = firstString(item, "creatorName", "nickname", "nick", "creator").takeIf(String::isNotBlank),
+-            description = firstString(item, "desc", "description").takeIf(String::isNotBlank),
++            title = displayText(item, "dissname", "title", "name").ifBlank { "QQ音乐歌单" },
++            artworkUrl = displayText(item, "imgurl", "imgUrl", "picurl", "logo", "cover").takeIf(String::isNotBlank)?.let(::secureUrl),
++            creatorName = playlistCreator(item),
++            description = displayText(item, "desc", "description").takeIf(String::isNotBlank),
+             trackCount = firstLong(item, "song_count", "songnum", "songNum").takeIf { it >= 0 }?.toInt(),
+             playCount = firstLong(item, "listen_num", "listennum", "playCnt").takeIf { it >= 0 },
+         )
+     }
+ 
++    /** `creator` is a display string on some endpoints and an account object on others. */
++    private fun playlistCreator(item: JSONObject): String? =
++        displayText(item, "creatorName", "nickname", "nick").takeIf(String::isNotBlank)
++            ?: plainText(item.opt("creator"))
++            ?: (item.opt("creator") as? JSONObject)?.let { displayText(it, "name", "nickname", "nick").takeIf(String::isNotBlank) }
++
+     internal fun parseAlbum(item: JSONObject): MusicAlbumSummary? {
+         val mid = firstString(item, "albumMid", "albumMID", "albummid", "mid")
+         val numeric = firstLong(item, "albumId", "albumID", "id").takeIf { it > 0 }?.toString()
+@@ -488,6 +494,13 @@
+     private fun firstString(value: JSONObject, vararg keys: String): String =
+         keys.asSequence().map(value::optString).firstOrNull(String::isNotBlank).orEmpty()
+ 
++    /** Display text only: JSON null and nested values must never render as raw JSON. */
++    private fun displayText(value: JSONObject, vararg keys: String): String =
++        keys.asSequence().map { value.opt(it) }.firstNotNullOfOrNull { plainText(it) }.orEmpty()
++
++    private fun plainText(raw: Any?): String? =
++        (raw as? String)?.takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }
++
+     private fun firstLong(value: JSONObject, vararg keys: String): Long =
+         keys.asSequence().mapNotNull { key ->
+             when (val raw = value.opt(key)) {

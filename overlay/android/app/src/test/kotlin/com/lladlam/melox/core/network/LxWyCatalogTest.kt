@@ -36,7 +36,7 @@ class LxWyCatalogTest {
                 "/api/playlist/list" -> JSONObject("""{"playlists":[]}""")
                 "/api/v3/playlist/detail" -> JSONObject("""{"playlist":{"id":1}}""")
                 "/api/v1/album/2" -> JSONObject("""{"songs":[]}""")
-                "/api/v2/artist/songs" -> {
+                "/api/v1/artist/songs" -> {
                     assertEquals(80, args.getInt("offset"))
                     JSONObject("""{"songs":[]}""")
                 }
@@ -59,6 +59,49 @@ class LxWyCatalogTest {
         assertThrows(IOException::class.java) { c.playlist(7) }
         assertThrows(IOException::class.java) { c.search("test", 1, 1, 20) }
         assertThrows(IOException::class.java) { LxWyCatalog { _, _ -> JSONObject("""{"code":403}""") }.album(2) }
+        assertThrows(IllegalArgumentException::class.java) { c.artistPage(1, 1, 201) }
+    }
+
+    @Test fun artistPageRequestsV1ArtistSongsLikeTheLibraryClientAndParsesTotalAndMore() {
+        val c = LxWyCatalog { path, args ->
+            // /api/v2/artist/songs returned unrelated artists on the live service.
+            assertEquals("/api/v1/artist/songs", path)
+            assertEquals(6452L, args.getLong("id"))
+            assertEquals(40L, args.getLong("offset"))
+            assertEquals(20, args.getInt("limit"))
+            assertEquals("hot", args.getString("order"))
+            // Requested on every page: later pages need total/more to paginate.
+            assertTrue(args.getBoolean("total"))
+            assertFalse(args.has("cookie"))
+            assertFalse(args.has("MUSIC_U"))
+            JSONObject("""{"code":200,"songs":[{"id":186016},{"id":186016},{"id":186016}],"total":50,"more":true}""")
+        }
+        val page = c.artistPage(6452, 3, 20)
+        // Raw rows are returned as-is; de-duplication stays with the caller.
+        assertEquals(3, page.songs.length())
+        assertEquals(186016L, page.songs.getJSONObject(0).getLong("id"))
+        assertEquals(50L, page.total)
+        assertEquals(true, page.more)
+        // The legacy rows-only entry point keeps its JSONArray contract.
+        assertEquals(3, c.artist(6452, 3, 20).length())
+    }
+
+    @Test fun artistPageTreatsMissingOrNullSongsTotalAndMoreAsUnknown() {
+        for (body in listOf("""{"code":200}""", """{"code":200,"songs":null,"total":null,"more":null}""")) {
+            val c = LxWyCatalog { _, _ -> JSONObject(body) }
+            val page = c.artistPage(6452, 1, 20)
+            assertEquals(0, page.songs.length())
+            assertNull(page.total)
+            assertNull(page.more)
+            assertEquals(0, c.artist(6452, 1, 20).length())
+        }
+        val empty = LxWyCatalog { _, _ -> JSONObject("""{"code":200,"songs":[],"total":0,"more":false}""") }
+            .artistPage(6452, 1, 20)
+        assertEquals(0, empty.songs.length())
+        assertEquals(0L, empty.total)
+        assertEquals(false, empty.more)
+        // Service failures still surface as IOException instead of an empty page.
+        assertThrows(IOException::class.java) { LxWyCatalog { _, _ -> JSONObject("""{"code":800}""") }.artistPage(6452, 1, 20) }
     }
 
     @Test fun playlistsPageSupportsCategoryPaginationAndGuardsSinglePageCategories() {

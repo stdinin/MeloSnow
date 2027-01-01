@@ -11,7 +11,24 @@ internal data class CollectionTrackPage(
 ) {
     fun appendTo(previous: List<SearchSong>): List<SearchSong> {
         val tracks = previous + detail.songs
-        return if (preservesRepeatedTracks) tracks else tracks.distinctBy { it.id }
+        return if (preservesRepeatedTracks) tracks else tracks.distinctBy { it.providerTrack?.id ?: it.id }
+    }
+
+    /** First page of a collection: artist results drop repeated tracks even within one page. */
+    fun initialSongs(): List<SearchSong> = appendTo(emptyList())
+
+    /**
+     * Appends this page onto [previous]. Without a server total the summary track count is
+     * only "what has loaded so far", so it must never fall back to a single page size.
+     */
+    fun mergeInto(previous: NeteasePlaylistDetail): NeteasePlaylistDetail {
+        val merged = appendTo(previous.songs)
+        val summary = if (total == null) {
+            detail.summary.copy(trackCount = maxOf(previous.summary.trackCount, merged.size))
+        } else {
+            detail.summary
+        }
+        return detail.copy(summary = summary, songs = merged)
     }
 
     fun canLoadMore(page: Int, pageSize: Int): Boolean =

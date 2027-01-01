@@ -152,7 +152,8 @@ internal fun kwWindow(endpoint: String, page: Int, size: Int): HttpUrl.Builder {
 }
 
 internal fun kwSongPage(body: JSONObject, page: Int, size: Int, parse: (JSONObject) -> MusicTrack?): MusicPage<MusicTrack> {
-    val count = body.getJSONArray("musiclist").length()
+    // A response may omit musiclist entirely (an empty last page); that is an empty page, not a format error.
+    val count = kwMusiclist(body).length()
     val tracks = kwTracks(body).mapNotNull(parse)
     if (count > 0 && tracks.isEmpty()) throw IOException("酷我曲目数据缺少标识")
     val total = listOf("total", "songnum", "num").firstNotNullOfOrNull { body.optLong(it, -1L).takeIf { n -> n >= 0 } }
@@ -160,8 +161,10 @@ internal fun kwSongPage(body: JSONObject, page: Int, size: Int, parse: (JSONObje
         (total?.let { page.toLong() * size < it } ?: (count >= size)))
 }
 
+private fun kwMusiclist(body: JSONObject): org.json.JSONArray = body.optJSONArray("musiclist") ?: org.json.JSONArray()
+
 internal fun kwTracks(body: JSONObject, album: MusicAlbumSummary? = null): List<JSONObject> = buildList {
-    val rows = body.getJSONArray("musiclist")
+    val rows = kwMusiclist(body)
     for (i in 0 until rows.length()) {
         val row = rows.optJSONObject(i) ?: continue
         val id = row.optString("id").removePrefix("MUSIC_").toLongOrNull()?.takeIf { it > 0L } ?: continue
@@ -195,14 +198,15 @@ internal fun kwPlaylistPage(rows: org.json.JSONArray, page: Int, size: Int, coun
             val digest = item.optInt("digest", 8)
             if (digest !in setOf(5, 8)) continue
             val id = item.optLong("playlistid", item.optLong("id", -1L)).takeIf { it > 0 } ?: continue
-            val name = item.optString("name").trim().takeIf { it.isNotEmpty() } ?: continue
+            // Search and tag rows arrive HTML-escaped; a bare "&nbsp;" is an empty title.
+            val name = kwDecodeText(item.optString("name")).takeIf { it.isNotEmpty() } ?: continue
             val image = item.optString("img").ifBlank { item.optString("pic") }
             add(MusicPlaylistSummary(
                 id = MusicResourceId(MusicSource.Kuwo, KW_PUBLIC + (if (digest == 5) KW_NODE else "") + id),
                 title = name,
                 artworkUrl = image.takeIf { it.startsWith("https://") || it.startsWith("http://") },
-                creatorName = item.optString("uname").ifBlank { item.optString("nickname") },
-                description = item.optString("desc").ifBlank { item.optString("intro") },
+                creatorName = kwText(item, "uname", "nickname").takeIf(String::isNotEmpty),
+                description = kwText(item, "desc", "intro").takeIf(String::isNotEmpty),
                 trackCount = item.optInt("total", item.optInt("songnum", -1)).takeIf { it >= 0 },
                 playCount = item.optLong("listencnt", item.optLong("playcnt", -1L)).takeIf { it >= 0 },
                 isEditable = false,
@@ -212,6 +216,35 @@ internal fun kwPlaylistPage(rows: org.json.JSONArray, page: Int, size: Int, coun
     return MusicPage(items.distinctLxCatalogEntries(), page, size, total, rows.length() > 0 &&
         (total?.let { page.toLong() * size < it } ?: (rows.length() >= size)))
 }
+
+// Kuwo catalog text is HTML-escaped even though it travels inside JSON.
+private val kwHtmlEntity = Regex("&(#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z]{2,8});")
+private val kwNamedEntities = mapOf(
+    "nbsp" to " ", "amp" to "&", "quot" to "\"", "apos" to "'", "lt" to "<", "gt" to ">",
+    "middot" to "·", "mdash" to "—", "ndash" to "–", "hellip" to "…", "copy" to "©",
+    "lsquo" to "‘", "rsquo" to "’", "ldquo" to "“", "rdquo" to "”",
+)
+private val kwExtraSpaces = Regex(" {2,}")
+
+/** Decode common entities, turn non-breaking spaces into plain ones and collapse repeated spaces. */
+internal fun kwDecodeText(raw: String): String {
+    val decoded = kwHtmlEntity.replace(raw) { match ->
+        val entity = match.groupValues[1]
+        when {
+            entity.startsWith("#x", ignoreCase = true) -> entity.drop(2).toIntOrNull(16)?.let(::kwCodePoint) ?: match.value
+            entity.startsWith("#") -> entity.drop(1).toIntOrNull()?.let(::kwCodePoint) ?: match.value
+            else -> kwNamedEntities[entity.lowercase()] ?: match.value
+        }
+    }
+    return kwExtraSpaces.replace(decoded.replace('\u00a0', ' ').replace('\u202f', ' '), " ").trim()
+}
+
+private fun kwCodePoint(code: Int): String? =
+    code.takeIf { it in 1..0x10FFFF && it !in 0xD800..0xDFFF }?.let { String(Character.toChars(it)) }
+
+/** First decoded alias that still has content; a bare "&nbsp;" does not shadow the next alias. */
+private fun kwText(item: JSONObject, vararg keys: String): String =
+    keys.asSequence().map { kwDecodeText(item.optString(it)) }.firstOrNull(String::isNotEmpty).orEmpty()
 
 internal fun <T : Any> kwResults(data: JSONObject, page: Int, size: Int, parse: (JSONObject) -> T?): MusicPage<T> {
     val rows = kwSearchRows(data)
@@ -223,8 +256,8 @@ internal fun <T : Any> kwResults(data: JSONObject, page: Int, size: Int, parse: 
 
 internal fun kwAlbumRow(row: JSONObject): MusicAlbumSummary? {
     val id = row.optLong("albumid", row.optLong("ALBUMID", row.optLong("id"))).takeIf { it > 0 } ?: return null
-    val title = row.optString("name").ifBlank { row.optString("album").ifBlank { row.optString("ALBUM") } }
-    if (title.isBlank()) return null
+    val title = kwText(row, "name", "album", "ALBUM")
+    if (title.isEmpty()) return null
     return MusicAlbumSummary(MusicResourceId(MusicSource.Kuwo, id.toString()), title,
         artworkUrl = row.optString("pic").takeIf { it.startsWith("https://") },
         trackCount = row.optLong("songnum", -1L).takeIf { it >= 0 })
@@ -232,7 +265,7 @@ internal fun kwAlbumRow(row: JSONObject): MusicAlbumSummary? {
 
 internal fun kwArtistRow(row: JSONObject): MusicArtistSummary? {
     val id = row.optLong("artistid", row.optLong("ARTISTID", row.optLong("id"))).takeIf { it > 0 } ?: return null
-    val name = row.optString("name").ifBlank { row.optString("ARTIST").ifBlank { row.optString("NAME") } }.takeIf { it.isNotBlank() } ?: return null
+    val name = kwText(row, "name", "ARTIST", "NAME").takeIf(String::isNotEmpty) ?: return null
     return MusicArtistSummary(MusicResourceId(MusicSource.Kuwo, id.toString()), name)
 }
 

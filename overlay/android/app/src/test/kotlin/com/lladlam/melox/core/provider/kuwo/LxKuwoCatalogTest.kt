@@ -161,4 +161,17 @@ class LxKuwoCatalogTest {
         assertEquals(1, kwPlaylistPage(lists, 1, 2, -1).items.size)
         assertTrue(kwPlaylistPage(lists, 1, 2, -1).hasMore)
     }
+    @Test fun playlistSearchToleratesZeroResultsWithoutAbslist() = kotlinx.coroutines.runBlocking {
+        // KuwoProvider.searchPlaylists reads abslist through kwSearchRows exactly like albums and artists.
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            okhttp3.Response.Builder().request(chain.request()).code(200).message("OK")
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .body("""{"SHOW":0,"TOTAL":0}""".toResponseBody()).build()
+        }.build()
+        val data = LxKuwoCatalog(http) { null }.search("playlist", "没有这个歌单", 1, 30)
+        val page = kwPlaylistPage(kwSearchRows(data), 1, 30, data.optLong("TOTAL", -1L))
+        assertTrue(page.items.isEmpty())
+        assertFalse(page.hasMore)
+        assertEquals(0L, page.total)
+    }
 }

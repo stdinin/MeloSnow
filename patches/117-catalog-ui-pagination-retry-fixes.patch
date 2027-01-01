@@ -1,0 +1,204 @@
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/search/SearchScreen.kt
+@@ -417,13 +417,15 @@
+     val playlistSources = remember(collectionSources, providerRegistry, pluginGeneration) {
+         collectionSources.filterTo(linkedSetOf()) { id ->
+             val provider = providerRegistry[id]
+-            provider is CatalogSearchCapability && provider is PlaylistCapability
++            provider != null && provider.supports(com.lladlam.melox.core.music.provider.MusicCapability.Playlists) &&
++                provider is CatalogSearchCapability && provider is PlaylistCapability
+         }
+     }
+     val artistSources = remember(collectionSources, providerRegistry, pluginGeneration) {
+         collectionSources.filterTo(linkedSetOf()) { id ->
+             val provider = providerRegistry[id]
+-            provider is CatalogSearchCapability && provider is ArtistCapability
++            provider != null && provider.supports(com.lladlam.melox.core.music.provider.MusicCapability.Artists) &&
++                provider is CatalogSearchCapability && provider is ArtistCapability
+         }
+     }
+ 
+@@ -515,6 +517,9 @@
+     }
+     var searchTrigger by rememberSaveable(source.name) { mutableIntStateOf(0) }
+     var skipSearchDebounce by rememberSaveable(source.name) { mutableStateOf(false) }
++    // 歌单/歌手分类第 2 页+ 失败后的「重试」专用：只重跑搜索 effect，不进 `lxUnifiedPagination`
++    // 等 rememberRetainedPageState 的 key ⇒ 翻页游标保留，重试仍带 previous 去重/跳过已耗尽音源。
++    var catalogRetryTrigger by remember { mutableIntStateOf(0) }
+     var kind by rememberSaveable(source.name) { mutableStateOf(MeloXSearchKind.Songs) }
+     // 候选：优先走洛雪专用 tipSearch 接口，无结果或失败时回退到 searchSongs 前几条标题。
+     val suggestionProvider = if (selectedPlugin == null) currentProvider else pluginProvider
+@@ -727,7 +732,7 @@
+         }
+     }
+ 
+-    LaunchedEffect(query, kind, source, unifiedEnabled, unifiedSources, searchTrigger, selectedPlugin, providerSearchPage, pluginGeneration, searchActive) {
++    LaunchedEffect(query, kind, source, unifiedEnabled, unifiedSources, searchTrigger, catalogRetryTrigger, selectedPlugin, providerSearchPage, pluginGeneration, searchActive) {
+         // 🔴 搜索激活态（输入中/历史/候选）绝不自动搜 —— 只在用户提交（×搜索键/点候选/点历史，
+         //   它们置 searchActive=false 且 searchTrigger+=1）后才跑，避免「键入随意内容即自动搜索」。
+         if (searchActive) {
+@@ -1598,7 +1603,7 @@
+                             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                 TextButton(onClick = {
+                                     skipSearchDebounce = true
+-                                    searchTrigger++
++                                    catalogRetryTrigger++
+                                 }) { Text(stringResource(R.string.account_retry)) }
+                             }
+                         }
+--- a/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
++++ b/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt
+@@ -3158,6 +3158,10 @@
+     var providerLoadingMore by remember(initialPlaylist.id) { mutableStateOf(false) }
+     var providerPageError by remember(initialPlaylist.id) { mutableStateOf<String?>(null) }
+     var providerLoadGeneration by remember(initialPlaylist.id) { mutableStateOf(0) }
++    // 下一页 / 「加载全部」的 Job 句柄：声明在 refreshPlaylist 之前，刷新时才能取消在途请求，
++    // 避免旧世代的 finally 把新世代的 providerLoadingMore 清掉、或旧页合并进新列表。
++    var nextPageJob by remember(initialPlaylist.id, collectionSourceId, pagePublicPlaylist, providerArtist?.id) { mutableStateOf<Job?>(null) }
++    var fullCollectionJob by remember(initialPlaylist.id, providerArtist?.id) { mutableStateOf<Job?>(null) }
+     var loadingWholePublicCollection by remember(initialPlaylist.id, providerArtist?.id) { mutableStateOf(false) }
+     var errorMessage by remember(initialPlaylist.id) { mutableStateOf<String?>(null) }
+     var searchQuery by rememberSaveable(initialPlaylist.id) { mutableStateOf("") }
+@@ -3308,9 +3312,13 @@
+ 
+     suspend fun refreshPlaylist() {
+         detailLoaded = false
++        // 先取消在途的「加载全部」与下一页，再换代：旧协程的 finally 因 generation 不匹配不再碰状态。
++        fullCollectionJob?.cancel()
++        nextPageJob?.cancel()
+         providerLoadGeneration++
+-        providerHasMore = false
+         providerPageError = null
++        providerLoadingMore = false
++        // ⚠ 不在请求前清 providerHasMore：刷新失败时已有曲目仍可继续翻页 / 整包播放。
+         loading = true
+         errorMessage = null
+         if (initialPlaylist.isMeloXLocal) {
+@@ -3379,18 +3387,25 @@
+                 }
+                 .onFailure { errorMessage = it.message ?: "专辑加载失败" }
+         } else if (pagedProviderCollection) {
++            val generation = providerLoadGeneration
+             try {
+                 val first = readProviderCollectionPage(1)
+-                detail = first.detail
++                // 期间又刷新过（世代已换）：旧首页整页丢弃，loading 由新那次收尾。
++                if (generation != providerLoadGeneration) return
++                detail = first.detail.copy(songs = first.initialSongs())
+                 providerPage = 1
+                 providerHasMore = first.canLoadMore(1, providerPageSize)
+             } catch (cancelled: CancellationException) {
+                 throw cancelled
+             } catch (_: Exception) {
+-                errorMessage = context.getString(
++                if (generation != providerLoadGeneration) return
++                val message = context.getString(
+                     if (providerArtist != null) R.string.melosnow_artist_detail_unavailable
+                     else R.string.melosnow_playlist_detail_unavailable,
+                 )
++                // 已有曲目：列表与 providerHasMore 原样保留，只 Toast；冷启动无内容才走整页错误态。
++                if (!detail?.songs.isNullOrEmpty()) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
++                else errorMessage = message
+             }
+         } else if (providerPlaylist != null) {
+             val capability = providerPlaylistCapability
+@@ -3439,20 +3454,28 @@
+             val next = readProviderCollectionPage(nextPage)
+             if (generation != providerLoadGeneration) return
+             val previous = requireNotNull(detail)
+-            val merged = next.appendTo(previous.songs)
+-            detail = next.detail.copy(songs = merged)
++            val merged = next.mergeInto(previous)
++            detail = merged
+             providerPage = nextPage
+             providerHasMore = next.canLoadMore(nextPage, providerPageSize) &&
+-                (next.preservesRepeatedTracks || merged.size > previous.songs.size)
++                (next.preservesRepeatedTracks || merged.songs.size > previous.songs.size)
+         } catch (cancelled: CancellationException) {
+             throw cancelled
+         } catch (_: Exception) {
+             if (generation == providerLoadGeneration) providerPageError = context.getString(R.string.melosnow_collection_next_page_failed)
+         } finally {
+-            providerLoadingMore = false
++            // 刷新已换代时由 refreshPlaylist 自己复位，旧协程不得清掉新世代的加载态。
++            if (generation == providerLoadGeneration) providerLoadingMore = false
+         }
+     }
+ 
++    // 列表底部 LaunchedEffect 与「重试」按钮的统一入口：始终绑定到 nextPageJob，刷新时可整体取消。
++    // 已在加载中的下一页不重复打断，避免列表底部重组时取消在途请求且被 providerLoadingMore 吞掉。
++    fun launchNextProviderPage() {
++        if (nextPageJob?.isActive == true) return
++        nextPageJob = scope.launch { loadNextProviderPage() }
++    }
++
+     val favoritesRevision = when {
+         imported != null -> ImportedPlaylists.revision
+         initialPlaylist.isMeloXLocal -> MeloXUnifiedFavorites.revision
+@@ -3540,10 +3563,9 @@
+         }
+     }
+ 
+-    var fullCollectionJob by remember(initialPlaylist.id, providerArtist?.id) { mutableStateOf<Job?>(null) }
+-
+     fun playCollection(shuffle: Boolean) {
+-        if (!pagedPublicCollection || !providerHasMore || searchQuery.isNotBlank()) {
++        // 刷新中（loading）不进「加载全部」循环：loadNextProviderPage 遇 loading 同步返回、不挂起，while 会在主线程空转死循环。
++        if (!pagedPublicCollection || !providerHasMore || loading || searchQuery.isNotBlank()) {
+             PlaybackCommands.playAll(
+                 context = context, songs = filteredSongs, shuffle = shuffle,
+                 onFailure = { errorMessage = it.message ?: "播放失败" }, playlistId = cloudPlaylistId,
+@@ -3561,9 +3583,14 @@
+                     if (providerLoadingMore) {
+                         snapshotFlow { providerLoadingMore }.first { !it }
+                     } else {
++                        if (loading) break
+                         loadNextProviderPage()
+                     }
+-                    if (providerPageError != null) return@launch
++                    // 中途某页失败：不再静默只播半包，Toast 页错误后停止。
++                    providerPageError?.let { message ->
++                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
++                        return@launch
++                    }
+                 }
+                 if (generation != providerLoadGeneration) return@launch
+                 val full = detail?.songs.orEmpty()
+@@ -3571,7 +3598,8 @@
+                     MeloXPlaylistSortMode.Original -> full
+                     MeloXPlaylistSortMode.Title -> full.sortedBy { it.name.lowercase() }
+                     MeloXPlaylistSortMode.Artist -> full.sortedWith(compareBy({ it.artists.lowercase() }, { it.name.lowercase() }))
+-                    MeloXPlaylistSortMode.Album -> full.sortedBy { it.album.lowercase() }
++                    // 与列表 orderedSongs 的 Album 排序同口径（专辑名 + 歌名双键）。
++                    MeloXPlaylistSortMode.Album -> full.sortedWith(compareBy({ it.album.lowercase() }, { it.name.lowercase() }))
+                 }
+                 PlaybackCommands.playAll(
+                     context = context, songs = queue, shuffle = shuffle,
+@@ -4510,7 +4538,8 @@
+                                 }
+                             },
+                         )
+-                        if (song.id != filteredSongs.lastOrNull()?.id) {
++                        // 按位置而非 id 判断末行：公开歌单允许重复曲目，按 id 会把倒数行与其后的分隔线一起吞掉。
++                        if (index != filteredSongs.lastIndex) {
+                             HorizontalDivider(
+                                 modifier = Modifier.padding(start = 66.dp, end = 20.dp),
+                                 thickness = 0.6.dp,
+@@ -4522,7 +4551,7 @@
+                 if (pagedProviderCollection && (providerHasMore || loadingWholePublicCollection) && !loading) {
+                     item(key = "provider-playlist-next-page", span = { GridItemSpan(maxLineSpan) }) {
+                         LaunchedEffect(providerPage, loadingWholePublicCollection) {
+-                            if (providerPageError == null && !loadingWholePublicCollection) loadNextProviderPage()
++                            if (providerPageError == null && !loadingWholePublicCollection) launchNextProviderPage()
+                         }
+                         Column(
+                             modifier = Modifier.fillMaxWidth().padding(20.dp),
+@@ -4537,7 +4566,7 @@
+                             providerPageError?.let { message ->
+                                 Text(message, color = secondary, textAlign = TextAlign.Center)
+                                 Text(stringResource(R.string.account_retry), color = foreground,
+-                                    modifier = Modifier.clickable { scope.launch { loadNextProviderPage() } }.padding(8.dp))
++                                    modifier = Modifier.clickable { launchNextProviderPage() }.padding(8.dp))
+                             }
+                         }
+                     }

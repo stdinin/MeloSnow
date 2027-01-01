@@ -153,4 +153,23 @@ class LxQqCatalogTest {
         assertEquals(listOf("first"), lists.items.map { it.title })
         assertTrue(lists.hasMore)
     }
+    @Test fun playlistCreatorAcceptsAccountObjectsAndNeverLeaksJsonNull() {
+        fun playlist(json: String) = requireNotNull(parser.parsePublicPlaylist(JSONObject(json)))
+        // DoSearchForQQMusicDesktop returns creator as an account object, not a string.
+        assertEquals("匿名用户", playlist("""{"tid":123,"title":"A","creator":{"name":"匿名用户"}}""").creatorName)
+        assertEquals("昵称", playlist("""{"tid":123,"title":"B","creator":{"nickname":"昵称","name":""}}""").creatorName)
+        assertEquals("nick", playlist("""{"tid":123,"title":"C","creator":{"nick":"nick"}}""").creatorName)
+        assertEquals("直接", playlist("""{"tid":123,"title":"D","creator":{"name":"对象"},"creatorName":"直接"}""").creatorName)
+        assertEquals("字符串", playlist("""{"tid":123,"title":"E","creator":"字符串"}""").creatorName)
+        val missing = playlist("""{"tid":123,"title":"F","creator":null,"desc":null}""")
+        assertEquals(TX_PUBLIC + "123", missing.id.value)
+        assertNull(missing.creatorName)
+        assertNull(missing.description)
+        assertNull(playlist("""{"tid":123,"title":"G","creator":"null"}""").creatorName)
+        assertNull(playlist("""{"tid":123,"title":"H","creator":{}}""").creatorName)
+        assertNull(playlist("""{"tid":123,"title":"I","creator":{"name":null}}""").creatorName)
+        // Any other nested value is dropped instead of rendering as raw JSON.
+        assertEquals("QQ音乐歌单", playlist("""{"tid":123,"title":{"name":"x"}}""").title)
+        assertNull(playlist("""{"tid":123,"title":"J","desc":["x"]}""").description)
+    }
 }

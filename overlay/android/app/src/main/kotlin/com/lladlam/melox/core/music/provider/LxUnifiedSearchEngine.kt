@@ -225,7 +225,9 @@ class LxUnifiedSearchEngine(
             bypassCache = bypassCache,
             itemIdOf = { it.id },
             capabilityCheck = { provider ->
-                (provider as? CatalogSearchCapability)?.takeIf { provider is ArtistCapability }
+                (provider as? CatalogSearchCapability)?.takeIf {
+                    provider is ArtistCapability && provider.supports(MusicCapability.Artists)
+                }
             },
             missingCapabilityMessage = { source -> "${source.displayName} 当前不可用或没有歌手搜索能力" },
             execute = { cap, normalized, safePage, safeSize ->
@@ -324,7 +326,9 @@ class LxUnifiedSearchEngine(
             bypassCache = bypassCache,
             itemIdOf = { it.id },
             capabilityCheck = { provider ->
-                (provider as? CatalogSearchCapability)?.takeIf { provider is PlaylistCapability }
+                (provider as? CatalogSearchCapability)?.takeIf {
+                    provider is PlaylistCapability && provider.supports(MusicCapability.Playlists)
+                }
             },
             missingCapabilityMessage = { source -> "${source.displayName} 当前不可用或没有歌单搜索能力" },
             execute = { cap, normalized, safePage, safeSize ->

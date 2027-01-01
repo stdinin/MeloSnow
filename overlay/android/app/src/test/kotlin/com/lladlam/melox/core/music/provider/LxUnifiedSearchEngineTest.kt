@@ -42,7 +42,12 @@ class LxUnifiedSearchEngineTest {
         private val playlistHandler: suspend (String, Int, Int) -> MusicPage<MusicPlaylistSummary> = { _, p, s -> MusicPage(emptyList(), p, s, hasMore = false) },
     ) : MusicProvider, SearchCapability, CatalogSearchCapability, ArtistCapability, AlbumCapability, PlaylistCapability {
         override val displayName: String = source.displayName
-        override val capabilities: Set<MusicCapability> = setOf(MusicCapability.Search)
+        override val capabilities: Set<MusicCapability> = setOf(
+            MusicCapability.Search,
+            MusicCapability.Artists,
+            MusicCapability.Albums,
+            MusicCapability.Playlists,
+        )
 
         override suspend fun searchSongs(query: String, page: Int, pageSize: Int) = songHandler(query, page, pageSize)
         override suspend fun searchArtists(query: String, page: Int, pageSize: Int) = artistHandler(query, page, pageSize)

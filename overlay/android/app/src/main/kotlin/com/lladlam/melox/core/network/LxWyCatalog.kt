@@ -14,6 +14,12 @@ internal data class LxWyPlaylistPage(
     val hasMore: Boolean = false,
 )
 
+internal data class LxWyArtistPage(
+    val songs: JSONArray,
+    val total: Long? = null,
+    val more: Boolean? = null,
+)
+
 /**
  * LX wy public-catalog adapter. Only the transport is supplied by the host.
  * No account, playback endpoint or third-party script sees these requests.
@@ -110,10 +116,22 @@ internal class LxWyCatalog(private val request: (String, JSONObject) -> JSONObje
         return read("/api/v1/album/$id", JSONObject()).getJSONArray("songs")
     }
 
-    fun artist(id: Long, page: Int, size: Int): JSONArray {
+    /**
+     * /api/v2/artist/songs returned unrelated artists on the live service. The v1
+     * route is the anonymous request the library client already relies on and also
+     * reports `total`/`more`, which later pages need to paginate correctly.
+     */
+    fun artistPage(id: Long, page: Int, size: Int): LxWyArtistPage {
         require(id > 0)
-        return read("/api/v2/artist/songs", window(page, size).put("id", id)).getJSONArray("songs")
+        val args = window(page, size).put("id", id).put("order", "hot").put("total", true)
+        val body = read("/api/v1/artist/songs", args)
+        val total = body.optLong("total", -1L).takeIf { it >= 0L }
+        val more = if (body.isNull("more")) null else body.optBoolean("more", false)
+        return LxWyArtistPage(body.optJSONArray("songs") ?: JSONArray(), total = total, more = more)
     }
+
+    /** Rows only; kept for callers that ignore pagination. Prefer [artistPage]. */
+    fun artist(id: Long, page: Int, size: Int): JSONArray = artistPage(id, page, size).songs
 
     fun lyric(id: Long): JSONObject {
         require(id > 0)
